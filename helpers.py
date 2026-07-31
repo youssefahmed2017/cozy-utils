@@ -1,0 +1,296 @@
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import fnmatch
+import sys
+from typing import Iterable, Iterator, List, Tuple
+
+_FG = {
+    "black": "30",
+    "red": "31",
+    "green": "32",
+    "yellow": "33",
+    "blue": "34",
+    "magenta": "35",
+    "cyan": "36",
+    "white": "37",
+    "bright_black": "90",
+    "bright_red": "91",
+    "bright_green": "92",
+    "bright_yellow": "93",
+    "bright_blue": "94",
+    "bright_magenta": "95",
+    "bright_cyan": "96",
+    "bright_white": "97",
+}
+_BG = {
+    "black_bg": "40",
+    "red_bg": "41",
+    "green_bg": "42",
+    "yellow_bg": "43",
+    "blue_bg": "44",
+    "magenta_bg": "45",
+    "cyan_bg": "46",
+    "white_bg": "47",
+    "bright_black_bg": "100",
+    "bright_red_bg": "101",
+    "bright_green_bg": "102",
+    "bright_yellow_bg": "103",
+    "bright_blue_bg": "104",
+    "bright_magenta_bg": "105",
+    "bright_cyan_bg": "106",
+    "bright_white_bg": "107",
+}
+_ST = {"bold": "1", "dim": "2", "italic": "3", "underline": "4", "blink": "5"}
+
+
+def customize(
+    fg: str | None = None,
+    bg: str | None = None,
+    styles: List[str] | None = None,
+    text: str = " ",
+    force: bool = False,
+) -> str:
+    """Wrap `text` in ANSI codes for the requested fg/bg/styles.
+
+    Unknown color/style names are ignored (no KeyError).
+    By default, colors are only emitted when stdout is a TTY unless `force=True`.
+    """
+    if not force and not sys.stdout.isatty():
+        return text
+
+    codes: List[str] = []
+
+    if styles:
+        for style in styles:
+            key = style.lower().replace(" ", "_").replace("-", "_")
+            code = _ST.get(key)
+            if code:
+                codes.append(code)
+
+    if fg:
+        key = fg.lower().replace(" ", "_").replace("-", "_")
+        code = _FG.get(key)
+        if code:
+            codes.append(code)
+
+    if bg:
+        key = bg.lower().replace(" ", "_").replace("-", "_")
+        if not key.endswith("_bg"):
+            key += "_bg"
+        code = _BG.get(key)
+        if code:
+            codes.append(code)
+
+    if not codes:
+        return text
+
+    return f"\033[{';'.join(codes)}m{text}\033[0m"
+
+
+_RESET = "\033[0m"
+
+_EXT_COLORS = {
+    ".py":  [(75, 139, 190), (255, 212, 59)],
+    ".pyi": [(75, 139, 190), (255, 212, 59)],
+    ".pyc": [(75, 139, 190), (255, 212, 59)],
+    ".pyd": [(75, 139, 190), (255, 212, 59)],
+    ".java": [(190, 30, 45), (30, 60, 190)],
+    ".html": [(255, 140, 0), (200, 90, 0)],
+    ".htm":  [(255, 140, 0), (200, 90, 0)],
+    ".css":  [(70, 130, 240), (30, 60, 150)],
+    ".c":    [(160, 160, 160), (90, 90, 90)],
+    ".cs":   [(170, 90, 220), (100, 40, 150)],
+    ".cpp":  [(70, 130, 240), (30, 60, 150)],
+    ".cc":   [(70, 130, 240), (30, 60, 150)],
+    ".cxx":  [(70, 130, 240), (30, 60, 150)],
+    ".hpp":  [(70, 130, 240), (30, 60, 150)],
+}
+
+_EXT_COLORS.update({
+    ".js":   [(240, 219, 79), (180, 160, 30)],
+    ".mjs":  [(240, 219, 79), (180, 160, 30)],
+    ".cjs":  [(240, 219, 79), (180, 160, 30)],
+    ".jsx":  [(97, 218, 251), (240, 219, 79)],
+    ".ts":   [(49, 120, 198), (25, 70, 130)],
+    ".tsx":  [(97, 218, 251), (49, 120, 198)],
+    ".xml":  [(255, 140, 0), (200, 90, 0)],
+    ".json": [(200, 200, 200), (120, 120, 120)],
+    ".yaml": [(180, 60, 60), (110, 30, 30)],
+    ".yml":  [(180, 60, 60), (110, 30, 30)],
+    ".toml": [(150, 90, 200), (90, 50, 130)],
+    ".md":   [(90, 160, 230), (255, 255, 255)],
+    ".scss": [(200, 100, 160), (120, 50, 90)],
+    ".sass": [(200, 100, 160), (120, 50, 90)],
+    ".less": [(40, 60, 100), (20, 30, 60)],
+    ".kt":   [(160, 100, 220), (90, 60, 150)],
+    ".kts":  [(160, 100, 220), (90, 60, 150)],
+    ".scala": [(200, 40, 40), (120, 20, 20)],
+    ".rb":   [(200, 40, 40), (100, 20, 20)],
+    ".php":  [(120, 100, 170), (70, 60, 110)],
+    ".sh":   [(70, 70, 70), (30, 30, 30)],
+    ".bash": [(70, 70, 70), (30, 30, 30)],
+    ".ps1":  [(40, 60, 130), (20, 30, 80)],
+    ".lua":  [(40, 60, 130), (200, 200, 200)],
+    ".pl":   [(70, 130, 180), (30, 70, 100)],
+    ".rs":   [(222, 165, 132), (60, 40, 30)],
+    ".go":   [(0, 173, 216), (0, 100, 130)],
+    ".swift": [(240, 81, 56), (150, 40, 20)],
+    ".zig":  [(247, 164, 29), (140, 90, 10)],
+    ".h":    [(160, 160, 160), (90, 90, 90)],
+    ".hh":   [(70, 130, 240), (30, 60, 150)],
+    ".hs":   [(90, 70, 160), (50, 40, 100)],
+    ".ml":   [(230, 130, 30), (140, 80, 10)],
+    ".ex":   [(110, 74, 124), (60, 40, 70)],
+    ".exs":  [(110, 74, 124), (60, 40, 70)],
+    ".clj":  [(90, 160, 90), (40, 90, 40)],
+    ".erl":  [(160, 30, 30), (90, 20, 20)],
+    ".sql":  [(240, 140, 30), (150, 80, 10)],
+    ".r":    [(30, 100, 165), (10, 50, 90)],
+    ".dart": [(0, 180, 200), (0, 100, 120)],
+    ".vue":  [(65, 184, 131), (30, 100, 70)],
+    ".dockerfile": [(0, 130, 200), (0, 70, 110)],
+})
+
+_DEFAULT_EXCLUDES = [".venv", "venv", "__pycache__", ".git", "node_modules", ".idea", ".mypy_cache"]
+
+
+def _truecolor_fg(r: int, g: int, b: int) -> str:
+    return f"\033[38;2;{r};{g};{b}m"
+
+
+def _half_color(name: str, colors: Tuple[Tuple[int, int, int], Tuple[int, int, int]]) -> str:
+    mid = len(name) // 2 or 1
+    first, second = name[:mid], name[mid:]
+    (r1, g1, b1), (r2, g2, b2) = colors
+    return f"{_truecolor_fg(r1, g1, b1)}{first}{_truecolor_fg(r2, g2, b2)}{second}{_RESET}"
+
+
+def _colorize_dir(name: str) -> str:
+    return customize(bg="blue_bg", text=name)
+
+
+def _colorize_file(name: str) -> str:
+    # prefer exact filename match (e.g. Dockerfile) before extension-based match
+    lname = name.lower()
+    colors = _EXT_COLORS.get(lname) or _EXT_COLORS.get(os.path.splitext(name)[1].lower())
+    return _half_color(name, colors) if colors else name
+
+
+def _is_excluded(name: str, exclude: Iterable[str]) -> bool:
+    return any(fnmatch.fnmatch(name, pattern) for pattern in exclude)
+
+
+def _load_gitignore(root: str) -> Tuple[List[str], List[str]]:
+    gitignore_path = os.path.join(root, ".gitignore")
+    file_patterns: List[str] = []
+    dir_patterns: List[str] = []
+
+    if not os.path.isfile(gitignore_path):
+        return file_patterns, dir_patterns
+
+    try:
+        with open(gitignore_path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                # ignore negations for now (lines starting with '!')
+                if line.startswith("!"):
+                    continue
+                pattern = line.lstrip("/")
+                if pattern.endswith("/"):
+                    dir_patterns.append(pattern.rstrip("/"))
+                else:
+                    file_patterns.append(pattern)
+    except (PermissionError, UnicodeDecodeError):
+        pass
+
+    return file_patterns, dir_patterns
+
+
+def _is_gitignored(name: str, is_dir: bool, file_patterns: List[str], dir_patterns: List[str]) -> bool:
+    patterns = dir_patterns + file_patterns if is_dir else file_patterns
+    return any(fnmatch.fnmatch(name, pattern) for pattern in patterns)
+
+
+def _walk(path: str, connectors: bool, prefix: str, exclude: Iterable[str], gitignore: Tuple[List[str], List[str]], counts: dict) -> None:
+    try:
+        entries = sorted(
+            os.listdir(path),
+            key=lambda e: (not os.path.isdir(os.path.join(path, e)), e.lower()),
+        )
+    except (PermissionError, FileNotFoundError):
+        return
+
+    file_patterns, dir_patterns = gitignore
+
+    filtered: List[Tuple[str, bool]] = []
+    for e in entries:
+        full = os.path.join(path, e)
+        is_dir = os.path.isdir(full)
+        if _is_excluded(e, exclude):
+            continue
+        if _is_gitignored(e, is_dir, file_patterns, dir_patterns):
+            continue
+        filtered.append((e, is_dir))
+
+    for i, (entry, is_dir) in enumerate(filtered):
+        full_path = os.path.join(path, entry)
+        is_last = i == len(filtered) - 1
+
+        connector = ("└── " if is_last else "├── ") if connectors else ""
+        label = _colorize_dir(entry) if is_dir else _colorize_file(entry)
+        print(f"{prefix}{connector}{label}")
+
+        if is_dir:
+            counts["dirs"] += 1
+            extension = ("    " if is_last else "│   ") if connectors else ""
+            _walk(full_path, connectors, prefix + extension, exclude, gitignore, counts)
+        else:
+            counts["files"] += 1
+
+def _iter_files(path: str, exclude: Iterable[str], gitignore: Tuple[List[str], List[str]]) -> Iterator[str]:
+    """Recursively yields file paths under `path`, pruning excluded/ignored dirs."""
+    file_patterns, dir_patterns = gitignore
+    try:
+        entries = sorted(os.listdir(path))
+    except (PermissionError, FileNotFoundError):
+        return
+
+    for entry in entries:
+        full = os.path.join(path, entry)
+        is_dir = os.path.isdir(full)
+
+        if _is_excluded(entry, exclude):
+            continue
+        if _is_gitignored(entry, is_dir, file_patterns, dir_patterns):
+            continue
+
+        if is_dir:
+            yield from _iter_files(full, exclude, gitignore)
+        else:
+            yield full
+
+def _is_binary(filepath: str, blocksize: int = 1024) -> bool:
+    """Heuristic: a null byte in the first chunk means treat it as binary."""
+    try:
+        with open(filepath, "rb") as f:
+            chunk = f.read(blocksize)
+        return b"\x00" in chunk
+    except (PermissionError, FileNotFoundError):
+        # treat unreadable files as binary so we skip them
+        return True
+
+def _highlight_matches(line: str, matches: List[re.Match]) -> str:
+    result: List[str] = []
+    last_end = 0
+    for m in matches:
+        result.append(line[last_end:m.start()])
+        result.append(customize(bg="yellow_bg", fg="black", text=line[m.start():m.end()]))
+        last_end = m.end()
+    result.append(line[last_end:])
+    return "".join(result)
+
