@@ -93,79 +93,93 @@ def customize(
 _RESET = "\033[0m"
 
 _EXT_COLORS = {
-    ".py":  [(75, 139, 190), (255, 212, 59)],
+    ".py": [(75, 139, 190), (255, 212, 59)],
     ".pyi": [(75, 139, 190), (255, 212, 59)],
     ".pyc": [(75, 139, 190), (255, 212, 59)],
     ".pyd": [(75, 139, 190), (255, 212, 59)],
     ".java": [(190, 30, 45), (30, 60, 190)],
     ".html": [(255, 140, 0), (200, 90, 0)],
-    ".htm":  [(255, 140, 0), (200, 90, 0)],
-    ".css":  [(70, 130, 240), (30, 60, 150)],
-    ".c":    [(160, 160, 160), (90, 90, 90)],
-    ".cs":   [(170, 90, 220), (100, 40, 150)],
-    ".cpp":  [(70, 130, 240), (30, 60, 150)],
-    ".cc":   [(70, 130, 240), (30, 60, 150)],
-    ".cxx":  [(70, 130, 240), (30, 60, 150)],
-    ".hpp":  [(70, 130, 240), (30, 60, 150)],
+    ".htm": [(255, 140, 0), (200, 90, 0)],
+    ".css": [(70, 130, 240), (30, 60, 150)],
+    ".c": [(160, 160, 160), (90, 90, 90)],
+    ".cs": [(170, 90, 220), (100, 40, 150)],
+    ".cpp": [(70, 130, 240), (30, 60, 150)],
+    ".cc": [(70, 130, 240), (30, 60, 150)],
+    ".cxx": [(70, 130, 240), (30, 60, 150)],
+    ".hpp": [(70, 130, 240), (30, 60, 150)],
 }
 
-_EXT_COLORS.update({
-    ".js":   [(240, 219, 79), (180, 160, 30)],
-    ".mjs":  [(240, 219, 79), (180, 160, 30)],
-    ".cjs":  [(240, 219, 79), (180, 160, 30)],
-    ".jsx":  [(97, 218, 251), (240, 219, 79)],
-    ".ts":   [(49, 120, 198), (25, 70, 130)],
-    ".tsx":  [(97, 218, 251), (49, 120, 198)],
-    ".xml":  [(255, 140, 0), (200, 90, 0)],
-    ".json": [(200, 200, 200), (120, 120, 120)],
-    ".yaml": [(180, 60, 60), (110, 30, 30)],
-    ".yml":  [(180, 60, 60), (110, 30, 30)],
-    ".toml": [(150, 90, 200), (90, 50, 130)],
-    ".md":   [(90, 160, 230), (255, 255, 255)],
-    ".scss": [(200, 100, 160), (120, 50, 90)],
-    ".sass": [(200, 100, 160), (120, 50, 90)],
-    ".less": [(40, 60, 100), (20, 30, 60)],
-    ".kt":   [(160, 100, 220), (90, 60, 150)],
-    ".kts":  [(160, 100, 220), (90, 60, 150)],
-    ".scala": [(200, 40, 40), (120, 20, 20)],
-    ".rb":   [(200, 40, 40), (100, 20, 20)],
-    ".php":  [(120, 100, 170), (70, 60, 110)],
-    ".sh":   [(70, 70, 70), (30, 30, 30)],
-    ".bash": [(70, 70, 70), (30, 30, 30)],
-    ".ps1":  [(40, 60, 130), (20, 30, 80)],
-    ".lua":  [(40, 60, 130), (200, 200, 200)],
-    ".pl":   [(70, 130, 180), (30, 70, 100)],
-    ".rs":   [(222, 165, 132), (60, 40, 30)],
-    ".go":   [(0, 173, 216), (0, 100, 130)],
-    ".swift": [(240, 81, 56), (150, 40, 20)],
-    ".zig":  [(247, 164, 29), (140, 90, 10)],
-    ".h":    [(160, 160, 160), (90, 90, 90)],
-    ".hh":   [(70, 130, 240), (30, 60, 150)],
-    ".hs":   [(90, 70, 160), (50, 40, 100)],
-    ".ml":   [(230, 130, 30), (140, 80, 10)],
-    ".ex":   [(110, 74, 124), (60, 40, 70)],
-    ".exs":  [(110, 74, 124), (60, 40, 70)],
-    ".clj":  [(90, 160, 90), (40, 90, 40)],
-    ".erl":  [(160, 30, 30), (90, 20, 20)],
-    ".sql":  [(240, 140, 30), (150, 80, 10)],
-    ".r":    [(30, 100, 165), (10, 50, 90)],
-    ".dart": [(0, 180, 200), (0, 100, 120)],
-    ".vue":  [(65, 184, 131), (30, 100, 70)],
-    ".dockerfile": [(0, 130, 200), (0, 70, 110)],
-})
+_EXT_COLORS.update(
+    {
+        ".js": [(240, 219, 79), (180, 160, 30)],
+        ".mjs": [(240, 219, 79), (180, 160, 30)],
+        ".cjs": [(240, 219, 79), (180, 160, 30)],
+        ".jsx": [(97, 218, 251), (240, 219, 79)],
+        ".ts": [(49, 120, 198), (25, 70, 130)],
+        ".tsx": [(97, 218, 251), (49, 120, 198)],
+        ".xml": [(255, 140, 0), (200, 90, 0)],
+        ".json": [(200, 200, 200), (120, 120, 120)],
+        ".yaml": [(180, 60, 60), (110, 30, 30)],
+        ".yml": [(180, 60, 60), (110, 30, 30)],
+        ".toml": [(150, 90, 200), (90, 50, 130)],
+        ".md": [(90, 160, 230), (255, 255, 255)],
+        ".scss": [(200, 100, 160), (120, 50, 90)],
+        ".sass": [(200, 100, 160), (120, 50, 90)],
+        ".less": [(40, 60, 100), (20, 30, 60)],
+        ".kt": [(160, 100, 220), (90, 60, 150)],
+        ".kts": [(160, 100, 220), (90, 60, 150)],
+        ".scala": [(200, 40, 40), (120, 20, 20)],
+        ".rb": [(200, 40, 40), (100, 20, 20)],
+        ".php": [(120, 100, 170), (70, 60, 110)],
+        ".sh": [(70, 70, 70), (30, 30, 30)],
+        ".bash": [(70, 70, 70), (30, 30, 30)],
+        ".ps1": [(40, 60, 130), (20, 30, 80)],
+        ".lua": [(40, 60, 130), (200, 200, 200)],
+        ".pl": [(70, 130, 180), (30, 70, 100)],
+        ".rs": [(222, 165, 132), (60, 40, 30)],
+        ".go": [(0, 173, 216), (0, 100, 130)],
+        ".swift": [(240, 81, 56), (150, 40, 20)],
+        ".zig": [(247, 164, 29), (140, 90, 10)],
+        ".h": [(160, 160, 160), (90, 90, 90)],
+        ".hh": [(70, 130, 240), (30, 60, 150)],
+        ".hs": [(90, 70, 160), (50, 40, 100)],
+        ".ml": [(230, 130, 30), (140, 80, 10)],
+        ".ex": [(110, 74, 124), (60, 40, 70)],
+        ".exs": [(110, 74, 124), (60, 40, 70)],
+        ".clj": [(90, 160, 90), (40, 90, 40)],
+        ".erl": [(160, 30, 30), (90, 20, 20)],
+        ".sql": [(240, 140, 30), (150, 80, 10)],
+        ".r": [(30, 100, 165), (10, 50, 90)],
+        ".dart": [(0, 180, 200), (0, 100, 120)],
+        ".vue": [(65, 184, 131), (30, 100, 70)],
+        ".dockerfile": [(0, 130, 200), (0, 70, 110)],
+    }
+)
 
-_DEFAULT_EXCLUDES = [".venv", "venv", "__pycache__", ".git", "node_modules", ".idea", ".mypy_cache"]
+_DEFAULT_EXCLUDES = [
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".git",
+    "node_modules",
+    ".idea",
+    ".mypy_cache",
+]
 
 
 def _truecolor_fg(r: int, g: int, b: int) -> str:
     return f"\033[38;2;{r};{g};{b}m"
 
 
-def _half_color(name: str, colors: Tuple[Tuple[int, int, int], Tuple[int, int, int]]) -> str:
+def _half_color(
+    name: str, colors: Tuple[Tuple[int, int, int], Tuple[int, int, int]]
+) -> str:
     mid = len(name) // 2 or 1
     first, second = name[:mid], name[mid:]
     (r1, g1, b1), (r2, g2, b2) = colors
-    return f"{_truecolor_fg(r1, g1, b1)}{first}{_truecolor_fg(r2, g2, b2)}{second}{_RESET}"
+    return (
+        f"{_truecolor_fg(r1, g1, b1)}{first}{_truecolor_fg(r2, g2, b2)}{second}{_RESET}"
+    )
 
 
 def _colorize_dir(name: str) -> str:
@@ -175,7 +189,9 @@ def _colorize_dir(name: str) -> str:
 def _colorize_file(name: str) -> str:
     # prefer exact filename match (e.g. Dockerfile) before extension-based match
     lname = name.lower()
-    colors = _EXT_COLORS.get(lname) or _EXT_COLORS.get(os.path.splitext(name)[1].lower())
+    colors = _EXT_COLORS.get(lname) or _EXT_COLORS.get(
+        os.path.splitext(name)[1].lower()
+    )
     return _half_color(name, colors) if colors else name
 
 
@@ -211,12 +227,21 @@ def _load_gitignore(root: str) -> Tuple[List[str], List[str]]:
     return file_patterns, dir_patterns
 
 
-def _is_gitignored(name: str, is_dir: bool, file_patterns: List[str], dir_patterns: List[str]) -> bool:
+def _is_gitignored(
+    name: str, is_dir: bool, file_patterns: List[str], dir_patterns: List[str]
+) -> bool:
     patterns = dir_patterns + file_patterns if is_dir else file_patterns
     return any(fnmatch.fnmatch(name, pattern) for pattern in patterns)
 
 
-def _walk(path: str, connectors: bool, prefix: str, exclude: Iterable[str], gitignore: Tuple[List[str], List[str]], counts: dict) -> None:
+def _walk(
+    path: str,
+    connectors: bool,
+    prefix: str,
+    exclude: Iterable[str],
+    gitignore: Tuple[List[str], List[str]],
+    counts: dict,
+) -> None:
     try:
         entries = sorted(
             os.listdir(path),
@@ -252,7 +277,10 @@ def _walk(path: str, connectors: bool, prefix: str, exclude: Iterable[str], giti
         else:
             counts["files"] += 1
 
-def _iter_files(path: str, exclude: Iterable[str], gitignore: Tuple[List[str], List[str]]) -> Iterator[str]:
+
+def _iter_files(
+    path: str, exclude: Iterable[str], gitignore: Tuple[List[str], List[str]]
+) -> Iterator[str]:
     """Recursively yields file paths under `path`, pruning excluded/ignored dirs."""
     file_patterns, dir_patterns = gitignore
     try:
@@ -274,6 +302,7 @@ def _iter_files(path: str, exclude: Iterable[str], gitignore: Tuple[List[str], L
         else:
             yield full
 
+
 def _is_binary(filepath: str, blocksize: int = 1024) -> bool:
     """Heuristic: a null byte in the first chunk means treat it as binary."""
     try:
@@ -284,13 +313,124 @@ def _is_binary(filepath: str, blocksize: int = 1024) -> bool:
         # treat unreadable files as binary so we skip them
         return True
 
+
 def _highlight_matches(line: str, matches: List[re.Match]) -> str:
     result: List[str] = []
     last_end = 0
     for m in matches:
-        result.append(line[last_end:m.start()])
-        result.append(customize(bg="yellow_bg", fg="black", text=line[m.start():m.end()]))
+        result.append(line[last_end : m.start()])
+        result.append(
+            customize(bg="yellow_bg", fg="black", text=line[m.start() : m.end()])
+        )
         last_end = m.end()
     result.append(line[last_end:])
     return "".join(result)
+
+
+def _detect_language(filepath: str) -> str | None:
+    """Return a Pygments lexer name for rich.Syntax, or None if unknown."""
+    basename = os.path.basename(filepath).lower()
+    ext = os.path.splitext(filepath)[1].lower()
+
+    # Exact filename matches
+    if basename == "dockerfile":
+        return "dockerfile"
+    if basename == "makefile":
+        return "makefile"
+    if basename in ("gemfile", "rakefile", "guardfile"):
+        return "ruby"
+    if basename in ("cargo.toml", "cargo.lock"):
+        return "toml"
+
+    # Extension → Pygments lexer
+    return {
+        ".py": "python",
+        ".pyw": "python",
+        ".pyi": "python",
+        ".pyd": "python",
+        ".pyo": "python",
+        ".pyc": "python",
+        ".js": "javascript",
+        ".mjs": "javascript",
+        ".cjs": "javascript",
+        ".jsx": "jsx",
+        ".ts": "typescript",
+        ".tsx": "tsx",
+        ".json": "json",
+        ".html": "html",
+        ".htm": "html",
+        ".css": "css",
+        ".scss": "scss",
+        ".sass": "sass",
+        ".less": "less",
+        ".xml": "xml",
+        ".yaml": "yaml",
+        ".yml": "yaml",
+        ".toml": "toml",
+        ".md": "markdown",
+        ".rst": "rst",
+        ".sh": "bash",
+        ".bash": "bash",
+        ".zsh": "zsh",
+        ".fish": "fish",
+        ".ps1": "powershell",
+        ".c": "c",
+        ".h": "c",
+        ".cpp": "cpp",
+        ".hpp": "cpp",
+        ".cc": "cpp",
+        ".cxx": "cpp",
+        ".cs": "csharp",
+        ".java": "java",
+        ".kt": "kotlin",
+        ".kts": "kotlin",
+        ".scala": "scala",
+        ".rs": "rust",
+        ".go": "go",
+        ".swift": "swift",
+        ".rb": "ruby",
+        ".php": "php",
+        ".lua": "lua",
+        ".pl": "perl",
+        ".pm": "perl",
+        ".r": "r",
+        ".dart": "dart",
+        ".vue": "vue",
+        ".sql": "sql",
+        ".ex": "elixir",
+        ".exs": "elixir",
+        ".erl": "erlang",
+        ".hrl": "erlang",
+        ".clj": "clojure",
+        ".cljs": "clojure",
+        ".hs": "haskell",
+        ".ml": "ocaml",
+        ".mli": "ocaml",
+        ".zig": "zig",
+        ".ini": "ini",
+        ".cfg": "ini",
+        ".vim": "vim",
+        ".vimrc": "vim",
+    }.get(ext)
+
+def _rich_colorize_file(name: str):
+    """Return a Rich Text object with the same half-color styling as _colorize_file."""
+    from rich.text import Text
+    from rich.style import Style
+
+    lname = name.lower()
+    colors = _EXT_COLORS.get(lname) or _EXT_COLORS.get(os.path.splitext(name)[1].lower())
+    if not colors:
+        return Text(name)
+
+    mid = len(name) // 2 or 1
+    first, second = name[:mid], name[mid:]
+    (r1, g1, b1), (r2, g2, b2) = colors
+
+    text = Text()
+    text.append(first, style=Style(color=f"rgb({r1},{g1},{b1})"))
+    text.append(second, style=Style(color=f"rgb({r2},{g2},{b2})"))
+    return text
+
+
 

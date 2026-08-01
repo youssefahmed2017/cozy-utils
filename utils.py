@@ -10,10 +10,8 @@ Improvements made:
 
 from __future__ import annotations
 
-import argparse
 import os
 import re
-import sys
 from typing import List, Tuple
 
 from helpers import (
@@ -26,10 +24,17 @@ from helpers import (
     _iter_files,
     _colorize_file,
     _highlight_matches,
+    _detect_language,
+    _rich_colorize_file,
 )
 
 
-def list_tree(path: str = ".", connectors: bool = True, exclude: List[str] | None = None, use_gitignore: bool = True) -> None:
+def list_tree(
+    path: str = ".",
+    connectors: bool = True,
+    exclude: List[str] | None = None,
+    use_gitignore: bool = True,
+) -> None:
     """Prints a directory tree like PowerShell's `tree /F`.
 
     The function respects `exclude` and .gitignore (when use_gitignore is True).
@@ -58,18 +63,14 @@ def search_tree(
     ignore_case: bool = False,
     regex: bool = False,
     max_matches_per_file: int | None = None,
+    syntax_highlight: bool = True,
+    theme: str = "monokai",
 ) -> None:
     """Recursively searches text files under `path` for `pattern`, grep-style.
 
-    pattern: literal substring to search for, or a regex if regex=True.
-    ignore_case: case-insensitive matching.
-    regex: treat `pattern` as a regular expression instead of a literal string.
-    max_matches_per_file: cap the number of matching lines shown per file
-        (None = unlimited).
-
-    Respects the same `exclude` / `.gitignore` rules as list_tree, and
-    skips files that look binary (detected via a null byte in the first
-    1KB) or that fail to decode as UTF-8.
+    Matching lines are rendered with Rich syntax highlighting (rich.Syntax)
+    when the file type is recognized.  Falls back to the original plain
+    highlighter if Rich is not installed.
     """
     if exclude is None:
         exclude = _DEFAULT_EXCLUDES
@@ -82,6 +83,18 @@ def search_tree(
     except re.error as e:
         print(f"Invalid regex: {e}")
         return
+
+    # ── Rich setup ──────────────────────────────────────────────
+    try:
+        from rich.console import Console
+        from rich.syntax import Syntax
+        from rich.text import Text
+
+        console = Console(force_terminal=True, color_system="truecolor")
+        has_rich = True
+    except ImportError:
+        has_rich = False
+        console = None
 
     total_matches = 0
     total_files = 0
@@ -110,18 +123,62 @@ def search_tree(
 
         total_files += 1
         rel_path = os.path.relpath(filepath, path)
-        print(_colorize_file(rel_path))
+
+        # File header
+        if has_rich:
+            console.print(_rich_colorize_file(rel_path))
+        else:
+            print(_colorize_file(rel_path))
+
+        lang = _detect_language(filepath) if syntax_highlight and has_rich else None
 
         for lineno, line_text, matches in file_matches:
             total_matches += len(matches)
-            highlighted = _highlight_matches(line_text, matches)
-            lineno_label = customize(styles=["dim"], text=f"{lineno:>5}")
-            print(f"  {lineno_label} │ {highlighted}")
 
-        print()
+            if lang:
+                # ── Rich + rich.Syntax path ─────────────────────────
+                syntax = Syntax(
+                    line_text,
+                    lang,
+                    theme=theme,
+                    line_numbers=False,
+                    word_wrap=False,
+                    padding=0,
+                )
+                with console.capture() as capture:
+                    console.print(syntax, end="")
+                ansi_str = capture.get().rstrip("\n")
 
+                text = Text.from_ansi(ansi_str)
+                for m in matches:
+                    text.stylize("bold on bright_yellow", m.start(), m.end())
+
+                prefix = Text.assemble(
+                    ("  ", ""),
+                    (f"{lineno:>5}", "dim"),
+                    (" │ ", "dim"),
+                )
+                console.print(prefix + text)
+
+            else:
+                # ── Original fallback path ──────────────────────────
+                highlighted = _highlight_matches(line_text, matches)
+                lineno_label = customize(styles=["dim"], text=f"{lineno:>5}")
+                print(f"  {lineno_label} │ {highlighted}")
+
+        if has_rich:
+            console.print()
+        else:
+            print()
+
+    # Summary
     match_label = "match" if total_matches == 1 else "matches"
     file_label = "file" if total_files == 1 else "files"
-    summary = customize(styles=["bold"], text=f"{total_matches} {match_label} in {total_files} {file_label}")
-    print(summary)
+    summary_text = f"{total_matches} {match_label} in {total_files} {file_label}"
+
+    if has_rich:
+        console.print(Text(summary_text, style="bold"))
+    else:
+        print(customize(styles=["bold"], text=summary_text))
+
 
