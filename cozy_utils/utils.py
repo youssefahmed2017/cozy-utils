@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import re
+from datetime import datetime
 from typing import List, Tuple
 
 from .helpers import (
@@ -26,8 +27,12 @@ from .helpers import (
     _highlight_line,
     _highlight_matches,
     _detect_language,
+    _listdir_filtered,
+    _ps_mode,
+    _rich_colorize_dir,
     _rich_colorize_file,
 )
+from .pipeline import emit_objects
 
 
 def list_tree(
@@ -54,6 +59,74 @@ def list_tree(
     dir_label = "directory" if counts["dirs"] == 1 else "directories"
     file_label = "file" if counts["files"] == 1 else "files"
     print(f"\n{counts['dirs']} {dir_label}, {counts['files']} {file_label}")
+
+
+def list_dir(
+    path: str = ".",
+    exclude: List[str] | None = None,
+    use_gitignore: bool = True,
+    as_object: bool = False,
+) -> None:
+    """Lists `path`'s immediate contents -- the `ls`/`dir` of this toolbox.
+
+    Plain mode (default) prints colorized names in a compact grid, like a
+    terminal's own `ls`. `as_object=True` prints a PowerShell
+    `Get-ChildItem`-style table (Mode/LastWriteTime/Length/Name) instead --
+    the "give power users the real metadata" mode.
+    """
+    if exclude is None:
+        exclude = _DEFAULT_EXCLUDES
+
+    gitignore = _load_gitignore(path) if use_gitignore else ([], [])
+    entries = _listdir_filtered(path, exclude, gitignore)
+
+    if as_object:
+        _list_as_object(path, entries)
+    else:
+        _list_plain(path, entries)
+
+
+def _list_plain(path: str, entries: List[Tuple[str, bool]]) -> None:
+    try:
+        from rich.console import Console
+        from rich.columns import Columns
+
+        console = Console(force_terminal=True, color_system="truecolor")
+        renderables = [
+            _rich_colorize_dir(name) if is_dir else _rich_colorize_file(name)
+            for name, is_dir in entries
+        ]
+        console.print(Columns(renderables, padding=(0, 2)))
+    except ImportError:
+        for name, is_dir in entries:
+            print(_colorize_dir(name) if is_dir else _colorize_file(name))
+
+
+def _list_as_object(path: str, entries: List[Tuple[str, bool]]) -> None:
+    """Build one record per entry and hand off to `pipeline.emit_objects`.
+
+    `modified` is ISO 8601, not the locale-formatted timestamp a real
+    PowerShell `dir` shows, because `Sort-By modified` needs it to sort
+    correctly as a plain string -- `emit_objects`'s table view is still
+    perfectly readable with it.
+    """
+    records = []
+    for name, is_dir in entries:
+        full = os.path.join(path, name)
+        try:
+            st = os.stat(full)
+        except OSError:
+            continue
+        records.append(
+            {
+                "mode": _ps_mode(full, is_dir),
+                "modified": datetime.fromtimestamp(st.st_mtime).isoformat(timespec="seconds"),
+                "size": None if is_dir else st.st_size,
+                "name": name,
+            }
+        )
+
+    emit_objects(records)
 
 
 def search_tree(

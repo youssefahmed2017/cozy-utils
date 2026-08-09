@@ -1,0 +1,192 @@
+import io
+import json
+
+import pytest
+
+from cozy_utils import pipeline
+
+
+def _feed_stdin(monkeypatch, records):
+    text = "\n".join(json.dumps(r) for r in records)
+    monkeypatch.setattr(pipeline.sys, "stdin", io.StringIO(text))
+
+
+def _read_jsonl(capsys):
+    out = capsys.readouterr().out.strip()
+    return [json.loads(line) for line in out.splitlines() if line]
+
+
+# ── emit_objects ────────────────────────────────────────────────
+
+
+def test_emit_objects_defaults_to_jsonl_under_pytest_capture(capsys):
+    pipeline.emit_objects([{"name": "a", "size": 1}])
+    assert _read_jsonl(capsys) == [{"name": "a", "size": 1}]
+
+
+def test_emit_objects_force_table_renders_table(capsys):
+    pipeline.emit_objects([{"name": "a.py", "size": 10}], force_table=True)
+    out = capsys.readouterr().out
+    assert "Name" in out and "Size" in out
+    assert "a.py" in out
+
+
+def test_emit_objects_empty_records_prints_nothing(capsys):
+    pipeline.emit_objects([], force_table=True)
+    assert capsys.readouterr().out == ""
+
+
+def test_emit_objects_table_colors_dirs_by_mode(capsys):
+    pipeline.emit_objects(
+        [{"mode": "d-----", "name": "subdir"}, {"mode": "-a----", "name": "file.py"}],
+        force_table=True,
+    )
+    out = capsys.readouterr().out
+    assert "subdir" in out
+    assert "file.py" in out
+
+
+# ── read_objects_from_stdin ─────────────────────────────────────
+
+
+def test_read_objects_from_stdin_parses_jsonl_and_skips_blank_lines(monkeypatch):
+    monkeypatch.setattr(
+        pipeline.sys, "stdin", io.StringIO('{"a": 1}\n\n{"a": 2}\n')
+    )
+    assert pipeline.read_objects_from_stdin() == [{"a": 1}, {"a": 2}]
+
+
+def test_read_objects_from_stdin_invalid_json_returns_none(monkeypatch, capsys):
+    monkeypatch.setattr(pipeline.sys, "stdin", io.StringIO("not json\n"))
+    assert pipeline.read_objects_from_stdin() is None
+    assert "Invalid input" in capsys.readouterr().out
+
+
+# ── sort_by ──────────────────────────────────────────────────────
+
+
+def test_sort_by_single_field_ascending(monkeypatch, capsys):
+    _feed_stdin(monkeypatch, [{"name": "b", "size": 5}, {"name": "a", "size": 1}])
+    pipeline.sort_by(["size"])
+    assert [r["name"] for r in _read_jsonl(capsys)] == ["a", "b"]
+
+
+def test_sort_by_descending(monkeypatch, capsys):
+    _feed_stdin(monkeypatch, [{"name": "a", "size": 1}, {"name": "b", "size": 5}])
+    pipeline.sort_by(["size"], descending=True)
+    assert [r["name"] for r in _read_jsonl(capsys)] == ["b", "a"]
+
+
+def test_sort_by_multi_field_tiebreak(monkeypatch, capsys):
+    _feed_stdin(
+        monkeypatch,
+        [
+            {"name": "b", "size": 1},
+            {"name": "a", "size": 1},
+            {"name": "c", "size": 0},
+        ],
+    )
+    pipeline.sort_by(["size", "name"])
+    assert [r["name"] for r in _read_jsonl(capsys)] == ["c", "a", "b"]
+
+
+def test_sort_by_missing_field_sorts_after_present_ones(monkeypatch, capsys):
+    _feed_stdin(
+        monkeypatch,
+        [{"name": "no-size-1"}, {"name": "has-size", "size": 3}, {"name": "no-size-2"}],
+    )
+    pipeline.sort_by(["size"])
+    names = [r["name"] for r in _read_jsonl(capsys)]
+    assert names[0] == "has-size"
+    assert set(names[1:]) == {"no-size-1", "no-size-2"}
+
+
+def test_sort_by_two_records_missing_same_field_does_not_raise(monkeypatch, capsys):
+    # regression: comparing two (is_missing=True, None) keys used to hit
+    # `None < None`, which raises TypeError.
+    _feed_stdin(monkeypatch, [{"name": "a"}, {"name": "b"}, {"name": "c", "size": 1}])
+    pipeline.sort_by(["size"])
+    names = [r["name"] for r in _read_jsonl(capsys)]
+    assert names[0] == "c"
+    assert set(names[1:]) == {"a", "b"}
+
+
+# ── select_fields ────────────────────────────────────────────────
+
+
+def test_select_fields_projects_subset(monkeypatch, capsys):
+    _feed_stdin(monkeypatch, [{"name": "a", "size": 1, "mode": "-a----"}])
+    pipeline.select_fields(["name", "size"])
+    assert _read_jsonl(capsys) == [{"name": "a", "size": 1}]
+
+
+def test_select_fields_missing_field_becomes_none(monkeypatch, capsys):
+    _feed_stdin(monkeypatch, [{"name": "a"}])
+    pipeline.select_fields(["name", "size"])
+    assert _read_jsonl(capsys) == [{"name": "a", "size": None}]
+
+
+def test_select_star_passes_through_unchanged(monkeypatch, capsys):
+    record = {"name": "a", "size": 1, "mode": "-a----"}
+    _feed_stdin(monkeypatch, [record])
+    pipeline.select_fields(["*"])
+    assert _read_jsonl(capsys) == [record]
+
+
+# ── select_first / select_last ───────────────────────────────────
+
+
+def test_select_first(monkeypatch, capsys):
+    _feed_stdin(monkeypatch, [{"n": 1}, {"n": 2}, {"n": 3}])
+    pipeline.select_first(2)
+    assert _read_jsonl(capsys) == [{"n": 1}, {"n": 2}]
+
+
+def test_select_last(monkeypatch, capsys):
+    _feed_stdin(monkeypatch, [{"n": 1}, {"n": 2}, {"n": 3}])
+    pipeline.select_last(2)
+    assert _read_jsonl(capsys) == [{"n": 2}, {"n": 3}]
+
+
+def test_select_last_zero_returns_empty(monkeypatch, capsys):
+    _feed_stdin(monkeypatch, [{"n": 1}, {"n": 2}])
+    pipeline.select_last(0)
+    assert _read_jsonl(capsys) == []
+
+
+# ── where_filter ─────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "op, value, expected",
+    [
+        (">", "1000", ["big"]),
+        (">=", "2000", ["big"]),
+        ("<", "1000", ["small"]),
+        ("<=", "500", ["small"]),
+        ("==", "2000", ["big"]),
+        ("!=", "2000", ["small"]),
+    ],
+)
+def test_where_filter_numeric_comparisons(monkeypatch, capsys, op, value, expected):
+    _feed_stdin(monkeypatch, [{"name": "small", "size": 500}, {"name": "big", "size": 2000}])
+    pipeline.where_filter("size", op=op, value=value)
+    assert [r["name"] for r in _read_jsonl(capsys)] == expected
+
+
+def test_where_filter_string_equality(monkeypatch, capsys):
+    _feed_stdin(monkeypatch, [{"name": "main.py"}, {"name": "utils.py"}])
+    pipeline.where_filter("name", op="==", value="main.py")
+    assert [r["name"] for r in _read_jsonl(capsys)] == ["main.py"]
+
+
+def test_where_filter_like_glob(monkeypatch, capsys):
+    _feed_stdin(monkeypatch, [{"name": "main.py"}, {"name": "README.md"}])
+    pipeline.where_filter("name", like="*.py")
+    assert [r["name"] for r in _read_jsonl(capsys)] == ["main.py"]
+
+
+def test_where_filter_skips_records_missing_field(monkeypatch, capsys):
+    _feed_stdin(monkeypatch, [{"name": "a"}, {"name": "b", "size": 5000}])
+    pipeline.where_filter("size", op=">", value="1000")
+    assert [r["name"] for r in _read_jsonl(capsys)] == ["b"]

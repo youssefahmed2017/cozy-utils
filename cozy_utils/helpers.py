@@ -4,6 +4,7 @@ import argparse
 import os
 import re
 import fnmatch
+import stat
 import sys
 from typing import Iterable, Iterator, List, Tuple
 
@@ -186,6 +187,17 @@ def _colorize_dir(name: str) -> str:
     return customize(bg="blue_bg", text=name)
 
 
+def _rich_colorize_dir(name: str):
+    """Rich-`Text` equivalent of `_colorize_dir`, for widgets (Columns/Table)
+    that need a real renderable rather than a string with raw ANSI baked in
+    -- those measure cell width off the text itself and would miscount escape
+    bytes as printable characters."""
+    from rich.text import Text
+    from rich.style import Style
+
+    return Text(name, style=Style(bgcolor="blue"))
+
+
 def _colorize_file(name: str) -> str:
     # prefer exact filename match (e.g. Dockerfile) before extension-based match
     lname = name.lower()
@@ -234,21 +246,23 @@ def _is_gitignored(
     return any(fnmatch.fnmatch(name, pattern) for pattern in patterns)
 
 
-def _walk(
-    path: str,
-    connectors: bool,
-    prefix: str,
-    exclude: Iterable[str],
-    gitignore: Tuple[List[str], List[str]],
-    counts: dict,
-) -> None:
+def _listdir_filtered(
+    path: str, exclude: Iterable[str], gitignore: Tuple[List[str], List[str]]
+) -> List[Tuple[str, bool]]:
+    """List `path`'s immediate children as `(name, is_dir)`, sorted dirs-first
+    then case-insensitively, after applying `exclude` and `.gitignore`.
+
+    Shared by `_walk` (which recurses into each directory itself) and
+    `list_dir` (which only ever needs this one level) so both tools agree on
+    what "excluded" means without duplicating the filtering.
+    """
     try:
         entries = sorted(
             os.listdir(path),
             key=lambda e: (not os.path.isdir(os.path.join(path, e)), e.lower()),
         )
     except (PermissionError, FileNotFoundError):
-        return
+        return []
 
     file_patterns, dir_patterns = gitignore
 
@@ -261,6 +275,19 @@ def _walk(
         if _is_gitignored(e, is_dir, file_patterns, dir_patterns):
             continue
         filtered.append((e, is_dir))
+
+    return filtered
+
+
+def _walk(
+    path: str,
+    connectors: bool,
+    prefix: str,
+    exclude: Iterable[str],
+    gitignore: Tuple[List[str], List[str]],
+    counts: dict,
+) -> None:
+    filtered = _listdir_filtered(path, exclude, gitignore)
 
     for i, (entry, is_dir) in enumerate(filtered):
         full_path = os.path.join(path, entry)
@@ -454,6 +481,38 @@ def _rich_colorize_file(name: str):
     text.append(first, style=Style(color=f"rgb({r1},{g1},{b1})"))
     text.append(second, style=Style(color=f"rgb({r2},{g2},{b2})"))
     return text
+
+
+def _ps_mode(path: str, is_dir: bool) -> str:
+    """A 6-character PowerShell-`Get-ChildItem`-style Mode string: d/a/r/h/s/l
+    flags for Directory/Archive/ReadOnly/Hidden/System/ReparsePoint.
+
+    On Windows, `os.stat` exposes the real file attribute bits
+    (`st_file_attributes`), so this matches what `dir` itself would print.
+    Elsewhere there's no equivalent bitmask, so it's approximated from what
+    POSIX does have: write permission for `r`, a leading dot for `h`, and
+    `os.path.islink` for `l` -- close enough to be useful, not a faithful
+    reproduction of NTFS attributes.
+    """
+    st = os.stat(path)
+    attrs = getattr(st, "st_file_attributes", None)
+    if attrs is not None:
+        flags = (
+            ("d", stat.FILE_ATTRIBUTE_DIRECTORY),
+            ("a", stat.FILE_ATTRIBUTE_ARCHIVE),
+            ("r", stat.FILE_ATTRIBUTE_READONLY),
+            ("h", stat.FILE_ATTRIBUTE_HIDDEN),
+            ("s", stat.FILE_ATTRIBUTE_SYSTEM),
+            ("l", stat.FILE_ATTRIBUTE_REPARSE_POINT),
+        )
+        return "".join(letter if attrs & bit else "-" for letter, bit in flags)
+
+    d = "d" if is_dir else "-"
+    a = "-" if is_dir else "a"
+    r = "-" if os.access(path, os.W_OK) else "r"
+    h = "h" if os.path.basename(path).startswith(".") else "-"
+    l = "l" if os.path.islink(path) else "-"
+    return f"{d}{a}{r}{h}-{l}"
 
 
 

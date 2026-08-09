@@ -1,4 +1,6 @@
-from cozy_utils.utils import list_tree, search_tree
+import json
+
+from cozy_utils.utils import list_dir, list_tree, search_tree
 
 
 def _make_tree(tmp_path):
@@ -102,3 +104,44 @@ def test_search_tree_skips_binary_files(tmp_path, capsys):
     search_tree("foo", str(tmp_path))
     out = capsys.readouterr().out
     assert "0 matches in 0 files" in out
+
+
+def test_list_dir_plain_lists_immediate_names(tmp_path, capsys, strip_ansi):
+    _make_tree(tmp_path)
+    list_dir(str(tmp_path))
+    out = strip_ansi(capsys.readouterr().out)
+
+    assert "src" in out
+    assert "README.md" in out
+    # non-recursive, unlike list_tree: app.py lives under src/, not at this level
+    assert "app.py" not in out
+
+
+def test_list_dir_plain_default_excludes_pycache(tmp_path, capsys, strip_ansi):
+    _make_tree(tmp_path)
+    list_dir(str(tmp_path))
+    out = strip_ansi(capsys.readouterr().out)
+    assert "__pycache__" not in out
+
+
+def test_list_dir_plain_respects_gitignore(tmp_path, capsys, strip_ansi):
+    _make_tree(tmp_path)
+    (tmp_path / ".gitignore").write_text("README.md\n")
+    list_dir(str(tmp_path))
+    out = strip_ansi(capsys.readouterr().out)
+    assert "README.md" not in out
+
+
+def test_list_dir_as_object_emits_jsonl_records(tmp_path, capsys):
+    (tmp_path / "file.txt").write_text("hello")
+    (tmp_path / "sub").mkdir()
+
+    list_dir(str(tmp_path), as_object=True)
+    lines = [json.loads(l) for l in capsys.readouterr().out.splitlines() if l]
+
+    by_name = {r["name"]: r for r in lines}
+    assert by_name["file.txt"]["size"] == 5
+    assert by_name["file.txt"]["mode"].startswith("-")
+    assert by_name["sub"]["size"] is None
+    assert by_name["sub"]["mode"].startswith("d")
+    assert "modified" in by_name["file.txt"]
