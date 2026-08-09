@@ -1,4 +1,5 @@
 from .diff import diff_files, read as read_file
+from .fsops import copy_path, make_dir, make_file, move_path, remove_paths
 from .mathpipes import run_expression
 from .pipeline import (
     measure,
@@ -23,4 +24,9 @@ __all__ = [
     "where_filter",
     "measure",
     "run_expression",
+    "remove_paths",
+    "copy_path",
+    "move_path",
+    "make_file",
+    "make_dir",
 ]

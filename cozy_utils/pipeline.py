@@ -1,17 +1,27 @@
 """pipeline.py
 A tiny PowerShell-flavored object pipeline.
 
-`list --as-objects` emits one JSON object per line when its stdout isn't a
-real terminal; `Where`/`Sort-By`/`Select`/`Select-First`/`Select-Last` read
-that same JSON Lines format from stdin, transform it, and re-emit it the
-same way. Whichever stage's stdout happens to land on a real terminal
-renders the accumulated records as a table instead -- so
+Every pipe-aware command in this toolbox (`tree`, `search`, `diff`, `read`,
+`list`, `math`, and every verb below) takes an `as_object: Optional[bool]`
+that defaults to `None` -- "auto-detect" -- rather than `False` -- "never".
+`resolve_as_object()` is the one place that auto-detection rule lives:
+`None` picks object output whenever stdout isn't a real terminal (piped
+into another command, redirected to a file), same as `emit_objects()`
+already decides JSON-Lines-vs-table on its own. `--as-object`/
+`--as-objects` on the CLI still forces object mode explicitly when passed
+(handy in scripts/tests where stdout being a pipe isn't guaranteed) but is
+no longer required for the common case, so
 
-    toolbox list --as-objects | toolbox Where size > 1000 | toolbox Sort-By size,name | toolbox Select name,size
+    toolbox tree | toolbox Where size --gt 1000 | toolbox Sort-By size,name | toolbox Select name,size
+    toolbox search "###" README.md                       # highlighted matches on a terminal
+    toolbox search "###" README.md | toolbox Select path,line,text   # records once piped
 
-works as a chain of separate processes (there's no shared in-process object
-model like real PowerShell has), while each command still works standalone
-and prints something readable.
+both just work without naming the mode. `Where`/`Sort-By`/`Select`/
+`Select-First`/`Select-Last`/`Measure` read that same JSON Lines format
+from stdin, transform it, and re-emit it the same way -- so a whole
+pipeline works as a chain of separate processes (there's no shared
+in-process object model like real PowerShell has), while each command
+still works standalone and prints something readable.
 """
 
 from __future__ import annotations
@@ -34,23 +44,35 @@ _COMPARISONS = {
 }
 
 
+def resolve_as_object(explicit: Optional[bool]) -> bool:
+    """`explicit` wins if given (the `--as-object`/`--as-objects` CLI flag,
+    or a caller passing `True`/`False` directly); otherwise auto-detect
+    from whether stdout is a real terminal -- the same tty-detection
+    `helpers.customize()` already uses to decide whether to emit color,
+    now the shared rule every pipe-aware command's `as_object=None`
+    default resolves through."""
+    if explicit is not None:
+        return explicit
+    return not sys.stdout.isatty()
+
+
 def emit_objects(
     records: List[Dict[str, Any]],
     force_table: Optional[bool] = None,
     console=None,
 ) -> None:
     """Print `records` as JSON Lines if stdout is piped/redirected, or as a
-    human-readable table if it's a real terminal -- the same tty-detection
-    `helpers.customize()` already uses to decide whether to emit color.
+    human-readable table if it's a real terminal (`resolve_as_object`,
+    inverted -- a table is wanted exactly when object output is not).
     `force_table`/`console` bypass the tty auto-detection (for tests, or a
     caller that wants one behavior regardless of where stdout points).
     """
-    as_table = force_table if force_table is not None else sys.stdout.isatty()
-    if as_table:
-        _print_table(records, console=console)
-    else:
+    explicit_as_object = None if force_table is None else not force_table
+    if resolve_as_object(explicit_as_object):
         for record in records:
             print(json.dumps(record))
+    else:
+        _print_table(records, console=console)
 
 
 def _print_table(records: List[Dict[str, Any]], console=None) -> None:

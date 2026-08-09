@@ -16,6 +16,29 @@ def _read_jsonl(capsys):
     return [json.loads(line) for line in out.splitlines() if line]
 
 
+# ── resolve_as_object ────────────────────────────────────────────
+
+
+def test_resolve_as_object_explicit_true_wins_even_on_a_tty(force_tty):
+    force_tty()
+    assert pipeline.resolve_as_object(True) is True
+
+
+def test_resolve_as_object_explicit_false_wins_even_off_a_tty():
+    assert pipeline.resolve_as_object(False) is False
+
+
+def test_resolve_as_object_none_auto_detects_true_under_pytest_capture():
+    # pytest's capture is never a real terminal, so auto-detect (None)
+    # should resolve to "yes, emit objects" without any flag needed.
+    assert pipeline.resolve_as_object(None) is True
+
+
+def test_resolve_as_object_none_auto_detects_false_on_a_tty(force_tty):
+    force_tty()
+    assert pipeline.resolve_as_object(None) is False
+
+
 # ── emit_objects ────────────────────────────────────────────────
 
 

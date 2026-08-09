@@ -23,7 +23,8 @@ def test_build_parser_tree_flags():
 
 
 def test_build_parser_tree_as_object_aliases():
-    assert _build_parser().parse_args(["tree"]).as_object is False
+    # None (not False) by default: not-passed means "auto-detect", not "never"
+    assert _build_parser().parse_args(["tree"]).as_object is None
     assert _build_parser().parse_args(["tree", "--as-object"]).as_object is True
     assert _build_parser().parse_args(["tree", "--as-objects"]).as_object is True
 
@@ -76,6 +77,55 @@ def test_build_parser_measure():
     ns = _build_parser().parse_args(["Measure", "size"])
     assert ns.cmd == "Measure"
     assert ns.field == "size"
+
+
+def test_build_parser_remove_defaults():
+    ns = _build_parser().parse_args(["remove", "a.txt", "b.txt"])
+    assert ns.cmd == "remove"
+    assert ns.paths == ["a.txt", "b.txt"]
+    assert ns.force is False
+    assert ns.without is None
+
+
+def test_build_parser_remove_force_and_without():
+    ns = _build_parser().parse_args(
+        ["remove", "d", "--force", "--without", "a.txt", "--without", "b.py,c.py"]
+    )
+    assert ns.force is True
+    assert ns.without == ["a.txt", "b.py,c.py"]
+
+
+def test_build_parser_copy():
+    ns = _build_parser().parse_args(["copy", "a.txt", "--to", "dest"])
+    assert ns.cmd == "copy"
+    assert ns.src == "a.txt"
+    assert ns.to == "dest"
+
+
+def test_build_parser_copy_requires_to():
+    with pytest.raises(SystemExit):
+        _build_parser().parse_args(["copy", "a.txt"])
+
+
+def test_build_parser_move():
+    ns = _build_parser().parse_args(["move", "a.txt", "--to", "dest"])
+    assert ns.cmd == "move"
+    assert ns.src == "a.txt"
+    assert ns.to == "dest"
+
+
+def test_build_parser_make_file():
+    ns = _build_parser().parse_args(["make", "file", "a.txt"])
+    assert ns.cmd == "make"
+    assert ns.make_cmd == "file"
+    assert ns.path == "a.txt"
+
+
+def test_build_parser_make_dir():
+    ns = _build_parser().parse_args(["make", "dir", "sub"])
+    assert ns.cmd == "make"
+    assert ns.make_cmd == "dir"
+    assert ns.path == "sub"
 
 
 def test_build_parser_diff_side_by_side_flag():
@@ -135,7 +185,8 @@ def test_subcommand_help_with_no_optionals_still_renders(capsys):
     assert "count" in out
 
 
-def test_main_tree_returns_0(tmp_path, capsys):
+def test_main_tree_returns_0(tmp_path, capsys, force_tty):
+    force_tty()
     (tmp_path / "file.txt").write_text("hi\n")
     assert main(["tree", str(tmp_path)]) == 0
     assert "file.txt" in capsys.readouterr().out
@@ -150,14 +201,31 @@ def test_main_tree_as_objects_returns_0(tmp_path, capsys):
     assert by_path["sub/file.txt"]["name"] == "file.txt"
 
 
-def test_main_search_returns_0(tmp_path, capsys):
+def test_main_search_returns_0(tmp_path, capsys, force_tty):
+    force_tty()
     (tmp_path / "file.txt").write_text("needle\n")
     assert main(["search", "needle", str(tmp_path)]) == 0
     out = capsys.readouterr().out
     assert "1 match in 1 file" in out
 
 
-def test_main_diff_unified_returns_0(tmp_path, capsys):
+def test_main_search_accepts_a_single_file_returns_0(tmp_path, capsys, force_tty):
+    force_tty()
+    path = tmp_path / "file.txt"
+    path.write_text("needle\n")
+    assert main(["search", "needle", str(path)]) == 0
+    assert "1 match in 1 file" in capsys.readouterr().out
+
+
+def test_main_search_as_objects_returns_0(tmp_path, capsys):
+    (tmp_path / "file.txt").write_text("needle\n")
+    assert main(["search", "needle", str(tmp_path), "--as-objects"]) == 0
+    [record] = [json.loads(l) for l in capsys.readouterr().out.splitlines() if l]
+    assert record["match"] == "needle"
+
+
+def test_main_diff_unified_returns_0(tmp_path, capsys, force_tty):
+    force_tty()
     a = tmp_path / "a.txt"
     b = tmp_path / "b.txt"
     a.write_text("one\n")
@@ -167,7 +235,8 @@ def test_main_diff_unified_returns_0(tmp_path, capsys):
     assert "one" in out and "two" in out
 
 
-def test_main_diff_side_by_side_returns_0(tmp_path, capsys):
+def test_main_diff_side_by_side_returns_0(tmp_path, capsys, force_tty):
+    force_tty()
     a = tmp_path / "a.txt"
     b = tmp_path / "b.txt"
     a.write_text("one\n")
@@ -177,14 +246,16 @@ def test_main_diff_side_by_side_returns_0(tmp_path, capsys):
     assert "a.txt" in out and "b.txt" in out
 
 
-def test_main_read_returns_0(tmp_path, capsys):
+def test_main_read_returns_0(tmp_path, capsys, force_tty, strip_ansi):
+    force_tty()
     path = tmp_path / "f.py"
     path.write_text("x = 1\n")
     assert main(["read", str(path)]) == 0
-    assert "x = 1" in capsys.readouterr().out
+    assert "x = 1" in strip_ansi(capsys.readouterr().out)
 
 
-def test_main_read_first_returns_0(tmp_path, capsys):
+def test_main_read_first_returns_0(tmp_path, capsys, force_tty):
+    force_tty()
     path = tmp_path / "f.txt"
     path.write_text("\n".join(f"line{i}" for i in range(1, 11)) + "\n")
     assert main(["read", str(path), "--first", "2"]) == 0
@@ -193,7 +264,8 @@ def test_main_read_first_returns_0(tmp_path, capsys):
     assert "line3" not in out
 
 
-def test_main_read_last_returns_0(tmp_path, capsys):
+def test_main_read_last_returns_0(tmp_path, capsys, force_tty):
+    force_tty()
     path = tmp_path / "f.txt"
     path.write_text("\n".join(f"line{i}" for i in range(1, 11)) + "\n")
     assert main(["read", str(path), "--last", "2"]) == 0
@@ -209,11 +281,87 @@ def test_main_measure_returns_0(monkeypatch, capsys):
     assert lines == [{"field": "size", "count": 2, "sum": 30, "average": 15.0, "min": 10, "max": 20}]
 
 
+def test_main_remove_file_returns_0(tmp_path):
+    f = tmp_path / "a.txt"
+    f.write_text("x")
+    assert main(["remove", str(f)]) == 0
+    assert not f.exists()
+
+
+def test_main_remove_missing_path_returns_1(tmp_path, capsys):
+    assert main(["remove", str(tmp_path / "nope")]) == 1
+    assert "no such file or directory" in capsys.readouterr().out
+
+
+def test_main_remove_force_returns_0(tmp_path):
+    d = tmp_path / "nonempty"
+    d.mkdir()
+    (d / "f.txt").write_text("x")
+    assert main(["remove", str(d), "--force"]) == 0
+    assert not d.exists()
+
+
+def test_main_remove_without_requires_force_returns_1(tmp_path, capsys):
+    d = tmp_path / "d"
+    d.mkdir()
+    assert main(["remove", str(d), "--without", "keep.txt"]) == 1
+    assert "--without requires --force" in capsys.readouterr().out
+
+
+def test_main_remove_force_without_comma_separated(tmp_path):
+    d = tmp_path / "d"
+    d.mkdir()
+    (d / "keep.txt").write_text("keep")
+    (d / "also_keep.txt").write_text("keep")
+    (d / "gone.py").write_text("gone")
+
+    assert main(["remove", str(d), "--force", "--without", "keep.txt,also_keep.txt"]) == 0
+
+    assert (d / "keep.txt").exists()
+    assert (d / "also_keep.txt").exists()  # comma-separated list, both preserved
+    assert not (d / "gone.py").exists()
+
+
+def test_main_copy_returns_0(tmp_path):
+    src = tmp_path / "a.txt"
+    src.write_text("hello")
+    dest = tmp_path / "b.txt"
+    assert main(["copy", str(src), "--to", str(dest)]) == 0
+    assert dest.read_text() == "hello"
+    assert src.exists()
+
+
+def test_main_move_returns_0(tmp_path):
+    src = tmp_path / "a.txt"
+    src.write_text("hello")
+    dest = tmp_path / "b.txt"
+    assert main(["move", str(src), "--to", str(dest)]) == 0
+    assert dest.read_text() == "hello"
+    assert not src.exists()
+
+
+def test_main_make_file_returns_0(tmp_path):
+    path = tmp_path / "sub" / "a.txt"
+    assert main(["make", "file", str(path)]) == 0
+    assert path.exists()
+
+
+def test_main_make_dir_returns_0(tmp_path):
+    path = tmp_path / "sub" / "nested"
+    assert main(["make", "dir", str(path)]) == 0
+    assert path.is_dir()
+
+
+def test_main_make_no_subcommand_returns_1(capsys):
+    assert main(["make"]) == 1
+    assert "Usage" in capsys.readouterr().out
+
+
 def test_build_parser_list_defaults():
     ns = _build_parser().parse_args(["list"])
     assert ns.cmd == "list"
     assert ns.path == "."
-    assert ns.as_object is False
+    assert ns.as_object is None
 
 
 def test_build_parser_list_as_object_aliases():
@@ -272,7 +420,8 @@ def test_build_parser_math():
     assert ns.expression == "pipe(5).add(1)"
 
 
-def test_main_list_returns_0(tmp_path, capsys):
+def test_main_list_returns_0(tmp_path, capsys, force_tty):
+    force_tty()
     (tmp_path / "file.txt").write_text("hi\n")
     assert main(["list", str(tmp_path)]) == 0
     assert "file.txt" in capsys.readouterr().out

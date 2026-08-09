@@ -13,7 +13,7 @@ from __future__ import annotations
 import os
 import re
 from datetime import datetime
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
 from .helpers import (
     _DEFAULT_EXCLUDES,
@@ -33,7 +33,7 @@ from .helpers import (
     _rich_colorize_file,
     _walk_entries,
 )
-from .pipeline import emit_objects
+from .pipeline import emit_objects, resolve_as_object
 
 
 def list_tree(
@@ -41,21 +41,23 @@ def list_tree(
     connectors: bool = True,
     exclude: List[str] | None = None,
     use_gitignore: bool = True,
-    as_object: bool = False,
+    as_object: Optional[bool] = None,
 ) -> None:
     """Prints a directory tree like PowerShell's `tree /F`.
 
     The function respects `exclude` and .gitignore (when use_gitignore is True).
-    `as_object=True` emits one record per entry (recursively) through the
-    object pipeline instead -- `list_dir`'s `--as-object`, but walking the
-    whole tree rather than one level.
+    `as_object` (default `None`: auto-detect off `resolve_as_object`, so a
+    piped/redirected `toolbox tree` needs no flag) emits one record per
+    entry (recursively) through the object pipeline instead of printing --
+    `list_dir`'s object mode, but walking the whole tree rather than one
+    level.
     """
     if exclude is None:
         exclude = _DEFAULT_EXCLUDES
 
     gitignore = _load_gitignore(path) if use_gitignore else ([], [])
 
-    if as_object:
+    if resolve_as_object(as_object):
         _tree_as_object(path, exclude, gitignore)
         return
 
@@ -67,7 +69,7 @@ def list_tree(
 
     dir_label = "directory" if counts["dirs"] == 1 else "directories"
     file_label = "file" if counts["files"] == 1 else "files"
-    print(f"\n{counts['dirs']} {dir_label}, {counts['files']} {file_label}")
+    print(f"\n{customize(text=str(counts['dirs']), styles=['bold'])} {dir_label}, {customize(text=str(counts['files']), styles=['bold'])} {file_label}")
 
 
 def _tree_as_object(
@@ -101,14 +103,17 @@ def list_dir(
     path: str = ".",
     exclude: List[str] | None = None,
     use_gitignore: bool = True,
-    as_object: bool = False,
+    as_object: Optional[bool] = None,
 ) -> None:
     """Lists `path`'s immediate contents -- the `ls`/`dir` of this toolbox.
 
-    Plain mode (default) prints colorized names in a compact grid, like a
-    terminal's own `ls`. `as_object=True` prints a PowerShell
-    `Get-ChildItem`-style table (Mode/LastWriteTime/Length/Name) instead --
-    the "give power users the real metadata" mode.
+    Plain mode prints colorized names in a compact grid, like a terminal's
+    own `ls`. Object mode builds `{"mode", "modified", "size", "name"}`
+    records instead -- a PowerShell `Get-ChildItem`-style table on a real
+    terminal, JSON Lines otherwise (`emit_objects`'s own auto-detection).
+    `as_object` (default `None`) picks between the two via
+    `resolve_as_object` -- a real terminal defaults to the plain grid, and
+    piping/redirecting `toolbox list` needs no flag to get records.
     """
     if exclude is None:
         exclude = _DEFAULT_EXCLUDES
@@ -116,7 +121,7 @@ def list_dir(
     gitignore = _load_gitignore(path) if use_gitignore else ([], [])
     entries = _listdir_filtered(path, exclude, gitignore)
 
-    if as_object:
+    if resolve_as_object(as_object):
         _list_as_object(path, entries)
     else:
         _list_plain(path, entries)
@@ -165,6 +170,52 @@ def _list_as_object(path: str, entries: List[Tuple[str, bool]]) -> None:
     emit_objects(records)
 
 
+def _iter_search_matches(
+    compiled: re.Pattern,
+    path: str,
+    exclude: List[str],
+    gitignore,
+    max_matches_per_file: int | None,
+):
+    """Shared match-collection core for `search_tree`'s rendering *and*
+    `--as-objects` output: yields `(rel_path, lineno, line_text, matches)`
+    per matching line. Takes an already-`re.compile`d pattern rather than
+    compiling it itself -- regex-compile-error handling stays in
+    `search_tree`, which needs to return immediately (printing nothing
+    else, not even a zero-match summary) on a bad pattern; a generator
+    can't communicate "stop, and don't treat this like a normal empty
+    result" to its caller, only "yield nothing".
+
+    `path` may be a single file as well as a directory -- exclude/gitignore
+    filtering only makes sense for a directory walk (`_iter_files`), so a
+    file target searches that exact file regardless of them, the same way
+    naming it directly to `grep` would.
+    """
+    single_file = os.path.isfile(path)
+    filepaths = [path] if single_file else _iter_files(path, exclude, gitignore)
+
+    for filepath in filepaths:
+        if _is_binary(filepath):
+            continue
+
+        try:
+            with open(filepath, "r", encoding="utf-8") as f:
+                lines = f.readlines()
+        except (UnicodeDecodeError, PermissionError):
+            continue
+
+        rel_path = os.path.basename(filepath) if single_file else os.path.relpath(filepath, path)
+        count = 0
+        for lineno, line in enumerate(lines, start=1):
+            line_text = line.rstrip("\n")
+            matches = list(compiled.finditer(line_text))
+            if matches:
+                yield rel_path, lineno, line_text, matches
+                count += 1
+                if max_matches_per_file and count >= max_matches_per_file:
+                    break
+
+
 def search_tree(
     pattern: str,
     path: str = ".",
@@ -175,12 +226,19 @@ def search_tree(
     max_matches_per_file: int | None = None,
     syntax_highlight: bool = True,
     theme: str = "monokai",
+    as_object: Optional[bool] = None,
 ) -> None:
     """Recursively searches text files under `path` for `pattern`, grep-style.
 
     Matching lines are rendered with Rich syntax highlighting (rich.Syntax)
     when the file type is recognized.  Falls back to the original plain
     highlighter if Rich is not installed.
+
+    `as_object` (default `None`: auto-detect via `resolve_as_object`, so
+    piping/redirecting `toolbox search` needs no flag) emits one record
+    per *match* (not per line -- a line with two matches is two records)
+    through the object pipeline instead: `{"path", "line", "column",
+    "match", "text"}`.
     """
     if exclude is None:
         exclude = _DEFAULT_EXCLUDES
@@ -192,6 +250,24 @@ def search_tree(
         compiled = re.compile(pattern if regex else re.escape(pattern), flags)
     except re.error as e:
         print(f"Invalid regex: {e}")
+        return
+
+    matches_iter = _iter_search_matches(compiled, path, exclude, gitignore, max_matches_per_file)
+
+    if resolve_as_object(as_object):
+        records = []
+        for rel_path, lineno, line_text, matches in matches_iter:
+            for m in matches:
+                records.append(
+                    {
+                        "path": rel_path,
+                        "line": lineno,
+                        "column": m.start(),
+                        "match": m.group(0),
+                        "text": line_text,
+                    }
+                )
+        emit_objects(records)
         return
 
     # ── Rich setup ──────────────────────────────────────────────
@@ -207,66 +283,45 @@ def search_tree(
 
     total_matches = 0
     total_files = 0
+    current_path = None
 
-    for filepath in _iter_files(path, exclude, gitignore):
-        if _is_binary(filepath):
-            continue
+    for rel_path, lineno, line_text, matches in matches_iter:
+        if rel_path != current_path:
+            if current_path is not None:
+                console.print() if has_rich else print()
+            current_path = rel_path
+            total_files += 1
+            filepath = os.path.join(path, rel_path)
+            lang = _detect_language(filepath) if syntax_highlight and has_rich else None
 
-        try:
-            with open(filepath, "r", encoding="utf-8") as f:
-                lines = f.readlines()
-        except (UnicodeDecodeError, PermissionError):
-            continue
-
-        file_matches: List[Tuple[int, str, List[re.Match]]] = []
-        for lineno, line in enumerate(lines, start=1):
-            line_text = line.rstrip("\n")
-            matches = list(compiled.finditer(line_text))
-            if matches:
-                file_matches.append((lineno, line_text, matches))
-                if max_matches_per_file and len(file_matches) >= max_matches_per_file:
-                    break
-
-        if not file_matches:
-            continue
-
-        total_files += 1
-        rel_path = os.path.relpath(filepath, path)
-
-        # File header
-        if has_rich:
-            console.print(_rich_colorize_file(rel_path))
-        else:
-            print(_colorize_file(rel_path))
-
-        lang = _detect_language(filepath) if syntax_highlight and has_rich else None
-
-        for lineno, line_text, matches in file_matches:
-            total_matches += len(matches)
-
-            if lang:
-                # ── Rich + rich.Syntax path ─────────────────────────
-                text = _highlight_line(console, line_text, lang, theme)
-                for m in matches:
-                    text.stylize("bold on bright_yellow", m.start(), m.end())
-
-                prefix = Text.assemble(
-                    ("  ", ""),
-                    (f"{lineno:>5}", "dim"),
-                    (" │ ", "dim"),
-                )
-                console.print(prefix + text)
-
+            if has_rich:
+                console.print(_rich_colorize_file(rel_path))
             else:
-                # ── Original fallback path ──────────────────────────
-                highlighted = _highlight_matches(line_text, matches)
-                lineno_label = customize(styles=["dim"], text=f"{lineno:>5}")
-                print(f"  {lineno_label} │ {highlighted}")
+                print(_colorize_file(rel_path))
 
-        if has_rich:
-            console.print()
+        total_matches += len(matches)
+
+        if lang:
+            # ── Rich + rich.Syntax path ─────────────────────────
+            text = _highlight_line(console, line_text, lang, theme)
+            for m in matches:
+                text.stylize("bold on bright_yellow", m.start(), m.end())
+
+            prefix = Text.assemble(
+                ("  ", ""),
+                (f"{lineno:>5}", "dim"),
+                (" │ ", "dim"),
+            )
+            console.print(prefix + text)
+
         else:
-            print()
+            # ── Original fallback path ──────────────────────────
+            highlighted = _highlight_matches(line_text, matches)
+            lineno_label = customize(styles=["dim"], text=f"{lineno:>5}")
+            print(f"  {lineno_label} │ {highlighted}")
+
+    if current_path is not None:
+        console.print() if has_rich else print()
 
     # Summary
     match_label = "match" if total_matches == 1 else "matches"

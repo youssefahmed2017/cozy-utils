@@ -3,6 +3,7 @@ from typing import Dict, List
 import sys
 
 from .diff import diff_files, read as read_file
+from .fsops import copy_path, make_dir, make_file, move_path, remove_paths
 from .mathpipes import run_expression
 from .pipeline import (
     _COMPARISONS,
@@ -21,9 +22,12 @@ from .utils import list_dir, list_tree, search_tree
 # (heading, [subcommand names]) rather than anything derived structurally.
 _COMMAND_GROUPS = [
     ("File tools", ["tree", "search", "diff", "read", "list"]),
+    ("File management", ["remove", "copy", "move", "make"]),
     ("Object pipeline", ["Where", "Sort-By", "Select", "Select-First", "Select-Last", "Measure"]),
     ("Math", ["math"]),
 ]
+
+sys.stdout.reconfigure(encoding="utf-8")
 
 
 class _ToolboxArgumentParser(argparse.ArgumentParser):
@@ -177,7 +181,8 @@ def _build_parser() -> argparse.ArgumentParser:
         "--as-objects",
         dest="as_object",
         action="store_true",
-        help="Emit one record per entry, recursively (a table on a terminal, JSON Lines when piped)",
+        default=None,
+        help="Force record output (auto-detected already: a table on a terminal, JSON Lines when piped)",
     )
 
     p_search = sub.add_parser("search", help="Search files for pattern")
@@ -187,6 +192,14 @@ def _build_parser() -> argparse.ArgumentParser:
     p_search.add_argument("--ignore-case", action="store_true")
     p_search.add_argument("--regex", action="store_true")
     p_search.add_argument("--max-per-file", type=int, dest="max_matches_per_file")
+    p_search.add_argument(
+        "--as-object",
+        "--as-objects",
+        dest="as_object",
+        action="store_true",
+        default=None,
+        help="Force record output (auto-detected already: a table on a terminal, JSON Lines when piped)",
+    )
 
     p_diff = sub.add_parser("diff", help="Show a syntax-highlighted diff between two files")
     p_diff.add_argument("file_a")
@@ -203,6 +216,14 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_false",
         help="Don't show line numbers",
     )
+    p_diff.add_argument(
+        "--as-object",
+        "--as-objects",
+        dest="as_object",
+        action="store_true",
+        default=None,
+        help="Force record output (auto-detected already: a table on a terminal, JSON Lines when piped)",
+    )
 
     p_read = sub.add_parser("read", help="Print a file with syntax highlighting")
     p_read.add_argument("path")
@@ -215,6 +236,14 @@ def _build_parser() -> argparse.ArgumentParser:
     p_read_range = p_read.add_mutually_exclusive_group()
     p_read_range.add_argument("--first", type=int, metavar="N", help="Show only the first N lines")
     p_read_range.add_argument("--last", type=int, metavar="N", help="Show only the last N lines")
+    p_read.add_argument(
+        "--as-object",
+        "--as-objects",
+        dest="as_object",
+        action="store_true",
+        default=None,
+        help="Force record output (auto-detected already: a table on a terminal, JSON Lines when piped)",
+    )
 
     p_list = sub.add_parser("list", help="List directory contents (like ls)")
     p_list.add_argument("path", nargs="?", default=".")
@@ -224,8 +253,41 @@ def _build_parser() -> argparse.ArgumentParser:
         "--as-objects",
         dest="as_object",
         action="store_true",
-        help="Emit records (a table on a terminal, JSON Lines when piped) instead of a name grid",
+        default=None,
+        help="Force record output (auto-detected already: a table on a terminal, JSON Lines when piped)",
     )
+
+    p_remove = sub.add_parser(
+        "remove", help="Remove files/directories, asking first for a non-empty directory"
+    )
+    p_remove.add_argument("paths", nargs="+", metavar="path")
+    p_remove.add_argument(
+        "--force",
+        action="store_true",
+        help="Recursively remove non-empty directories without asking",
+    )
+    p_remove.add_argument(
+        "--without",
+        action="append",
+        metavar="NAME",
+        help="Preserve these top-level names when removing with --force "
+        "(repeatable, and/or comma-separated)",
+    )
+
+    p_copy = sub.add_parser("copy", help="Copy a file or directory")
+    p_copy.add_argument("src")
+    p_copy.add_argument("--to", required=True, metavar="DEST")
+
+    p_move = sub.add_parser("move", help="Move/rename a file or directory")
+    p_move.add_argument("src")
+    p_move.add_argument("--to", required=True, metavar="DEST")
+
+    p_make = sub.add_parser("make", help="Create a file or directory")
+    make_sub = p_make.add_subparsers(dest="make_cmd")
+    p_make_file = make_sub.add_parser("file", help="Create an empty file (like touch)")
+    p_make_file.add_argument("path")
+    p_make_dir = make_sub.add_parser("dir", help="Create a directory, including parents")
+    p_make_dir.add_argument("path")
 
     p_where = sub.add_parser(
         "Where", help="Filter piped JSON-Lines records by a condition (reads stdin)"
@@ -310,19 +372,54 @@ def main(argv: List[str] | None = None) -> int:
             ignore_case=ns.ignore_case,
             regex=ns.regex,
             max_matches_per_file=ns.max_matches_per_file,
+            as_object=ns.as_object,
         )
         return 0
     if ns.cmd == "diff":
         diff_files(
-            ns.file_a, ns.file_b, side_by_side=ns.side_by_side, line_numbers=ns.line_numbers
+            ns.file_a,
+            ns.file_b,
+            side_by_side=ns.side_by_side,
+            line_numbers=ns.line_numbers,
+            as_object=ns.as_object,
         )
         return 0
     if ns.cmd == "read":
-        read_file(ns.path, line_numbers=ns.line_numbers, first=ns.first, last=ns.last)
+        read_file(
+            ns.path,
+            line_numbers=ns.line_numbers,
+            first=ns.first,
+            last=ns.last,
+            as_object=ns.as_object,
+        )
         return 0
     if ns.cmd == "list":
         list_dir(ns.path, use_gitignore=ns.use_gitignore, as_object=ns.as_object)
         return 0
+    if ns.cmd == "remove":
+        without = []
+        for group in ns.without or []:
+            without.extend(n.strip() for n in group.split(",") if n.strip())
+        if without and not ns.force:
+            print("remove: --without requires --force")
+            return 1
+        ok = remove_paths(ns.paths, force=ns.force, without=without)
+        return 0 if ok else 1
+    if ns.cmd == "copy":
+        copy_path(ns.src, ns.to)
+        return 0
+    if ns.cmd == "move":
+        move_path(ns.src, ns.to)
+        return 0
+    if ns.cmd == "make":
+        if ns.make_cmd == "file":
+            make_file(ns.path)
+            return 0
+        if ns.make_cmd == "dir":
+            make_dir(ns.path)
+            return 0
+        print("Usage: toolbox make file <path>  OR  toolbox make dir <path>")
+        return 1
     if ns.cmd == "Where":
         flag_op = {"gt": ">", "ge": ">=", "lt": "<", "le": "<=", "eq": "==", "ne": "!="}
         flag_hits = [(op, getattr(ns, attr)) for attr, op in flag_op.items() if getattr(ns, attr) is not None]

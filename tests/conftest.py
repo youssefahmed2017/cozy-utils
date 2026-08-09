@@ -1,4 +1,5 @@
 import re
+import sys
 
 import pytest
 
@@ -20,3 +21,30 @@ def strip_ansi():
     never lines up.
     """
     return _strip_ansi
+
+
+@pytest.fixture
+def force_tty(monkeypatch):
+    """Return a zero-arg callable that, when invoked *inside the test body*,
+    makes `sys.stdout.isatty()` report True from then on.
+
+    `tree`/`search`/`diff`/`read`/`list`'s `as_object` defaults to `None`
+    ("auto-detect"), which resolves to True (object/JSON output) under
+    plain pytest capture -- capsys's stdout is never a real terminal. A
+    CLI-level test (`main([...])`, no `--as-object` flag -- there's no CLI
+    way to force `False`) that wants to exercise the pretty-rendering path
+    specifically needs to call this, or it silently ends up testing the
+    JSON path instead while its assertions coincidentally still pass (JSON
+    text often still contains the substring being checked for).
+
+    This has to be a callable the test invokes itself, not a fixture that
+    patches `sys.stdout` during its own setup: pytest hands each test phase
+    (setup/call/teardown) its own fresh capture object, so a patch applied
+    during *this fixture's* setup lands on a `sys.stdout` instance that's
+    already gone by the time the test body (the call phase) runs.
+    """
+
+    def _apply() -> None:
+        monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+
+    return _apply

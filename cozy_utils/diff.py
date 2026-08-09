@@ -16,6 +16,7 @@ from rich.table import Table
 from rich.text import Text
 
 from .helpers import _detect_language, _highlight_line, _rich_colorize_file
+from .pipeline import emit_objects, resolve_as_object
 
 _THEME = "monokai"
 
@@ -32,6 +33,7 @@ def read(
     first: Optional[int] = None,
     last: Optional[int] = None,
     console: Optional[Console] = None,
+    as_object: Optional[bool] = None,
 ) -> None:
     """Print a single file with syntax highlighting.
 
@@ -45,6 +47,11 @@ def read(
     each line's real position in the file rather than renumbering from 1,
     the same way `head`/`tail` would if this used ranges of a full file
     rather than head/tail's own line-count semantics.
+
+    `as_object` (default `None`: auto-detect via `resolve_as_object`, so
+    piping/redirecting `toolbox read` needs no flag) emits `{"line",
+    "text"}` per line (respecting `first`/`last`) through the object
+    pipeline instead of rendering.
     """
     if first is not None and last is not None:
         raise ValueError("first and last are mutually exclusive")
@@ -52,14 +59,23 @@ def read(
     with open(path, "r", encoding="utf-8") as f:
         code = f.read()
 
-    lang = _detect_language(path) or "text"
+    all_lines = code.splitlines()
+    total = len(all_lines)
 
-    line_range = None
+    start, end = 1, total
     if first is not None:
-        line_range = (1, first)
+        end = min(total, first)
     elif last is not None:
-        total = len(code.splitlines())
-        line_range = (max(1, total - last + 1), total)
+        start = max(1, total - last + 1)
+
+    if resolve_as_object(as_object):
+        emit_objects(
+            [{"line": n, "text": all_lines[n - 1]} for n in range(start, end + 1)]
+        )
+        return
+
+    lang = _detect_language(path) or "text"
+    line_range = (start, end) if (first is not None or last is not None) else None
 
     syntax = Syntax(
         code, lang, line_numbers=line_numbers, theme=_THEME, line_range=line_range
@@ -90,6 +106,42 @@ def _stat_summary(additions: int, deletions: int) -> Text:
     )
 
 
+def _diff_opcodes(lines_a: List[str], lines_b: List[str]):
+    """Walk `difflib.SequenceMatcher` opcodes and yield one
+    `(tag, a_idx, b_idx, a_line, b_line)` per aligned row -- `a_idx`/`b_idx`
+    (0-indexed) and `a_line`/`b_line` are `None` on whichever side has no
+    line at that row (an insert/delete). Shared by `_print_side_by_side`
+    (which builds highlighted `Text` cells from each row) and
+    `_diff_records` (which builds plain dict records) so the row-alignment
+    logic itself -- the fiddly part -- exists exactly once.
+    """
+    matcher = difflib.SequenceMatcher(None, lines_a, lines_b, autojunk=False)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        for i in range(max(i2 - i1, j2 - j1)):
+            a_idx, b_idx = i1 + i, j1 + i
+            a_line = lines_a[a_idx] if a_idx < i2 else None
+            b_line = lines_b[b_idx] if b_idx < j2 else None
+            yield tag, a_idx, b_idx, a_line, b_line
+
+
+def _diff_records(lines_a: List[str], lines_b: List[str]) -> List[dict]:
+    """One record per aligned row from `_diff_opcodes`: `{"tag", "line_a",
+    "line_b", "text"}`. A "replace" row (a line changed into a different
+    line) becomes two records -- a "delete" of the old line and an
+    "insert" of the new one -- rather than one row holding both, so every
+    record has exactly one `text`."""
+    records = []
+    for tag, a_idx, b_idx, a_line, b_line in _diff_opcodes(lines_a, lines_b):
+        if tag == "equal":
+            records.append({"tag": "context", "line_a": a_idx + 1, "line_b": b_idx + 1, "text": a_line})
+            continue
+        if a_line is not None:
+            records.append({"tag": "delete", "line_a": a_idx + 1, "line_b": None, "text": a_line})
+        if b_line is not None:
+            records.append({"tag": "insert", "line_a": None, "line_b": b_idx + 1, "text": b_line})
+    return records
+
+
 def diff_files(
     path_a: str,
     path_b: str,
@@ -97,6 +149,7 @@ def diff_files(
     theme: str = _THEME,
     console: Optional[Console] = None,
     line_numbers: bool = True,
+    as_object: Optional[bool] = None,
 ) -> None:
     """Print a syntax-highlighted diff between two files.
 
@@ -114,9 +167,20 @@ def diff_files(
     the two "#" gutter columns, since each side's `Syntax` there renders a
     single isolated line at a time and has no numbering of its own to turn
     on -- the table supplies it.
+
+    `as_object` (default `None`: auto-detect via `resolve_as_object`, so
+    piping/redirecting `toolbox diff` needs no flag) emits `_diff_records()`
+    (one record per aligned row, context included) through the object
+    pipeline instead of rendering either mode -- `side_by_side`/
+    `line_numbers` don't apply to it.
     """
     lines_a = _read_lines(path_a)
     lines_b = _read_lines(path_b)
+
+    if resolve_as_object(as_object):
+        emit_objects(_diff_records(lines_a, lines_b))
+        return
+
     console = console or Console()
 
     console.print(_diff_header(path_a, path_b))
@@ -165,31 +229,25 @@ def _print_side_by_side(
         table.add_column("#", style="dim", justify="right", no_wrap=True)
     table.add_column(_rich_colorize_file(os.path.basename(path_b)), overflow="fold", no_wrap=True, ratio=1)
 
-    matcher = difflib.SequenceMatcher(None, lines_a, lines_b, autojunk=False)
-    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+    for tag, a_idx, b_idx, a_line, b_line in _diff_opcodes(lines_a, lines_b):
         style = _ROW_STYLE.get(tag)
 
-        for i in range(max(i2 - i1, j2 - j1)):
-            a_idx, b_idx = i1 + i, j1 + i
-            a_line = lines_a[a_idx] if a_idx < i2 else None
-            b_line = lines_b[b_idx] if b_idx < j2 else None
+        left = _highlight_line(console, a_line, lang_a, theme) if a_line is not None else Text("")
+        right = _highlight_line(console, b_line, lang_b, theme) if b_line is not None else Text("")
 
-            left = _highlight_line(console, a_line, lang_a, theme) if a_line is not None else Text("")
-            right = _highlight_line(console, b_line, lang_b, theme) if b_line is not None else Text("")
+        if style:
+            if a_line is not None:
+                left.stylize(style)
+            if b_line is not None:
+                right.stylize(style)
 
-            if style:
-                if a_line is not None:
-                    left.stylize(style)
-                if b_line is not None:
-                    right.stylize(style)
-
-            row = []
-            if line_numbers:
-                row.append(str(a_idx + 1) if a_line is not None else "")
-            row.append(left)
-            if line_numbers:
-                row.append(str(b_idx + 1) if b_line is not None else "")
-            row.append(right)
-            table.add_row(*row)
+        row = []
+        if line_numbers:
+            row.append(str(a_idx + 1) if a_line is not None else "")
+        row.append(left)
+        if line_numbers:
+            row.append(str(b_idx + 1) if b_line is not None else "")
+        row.append(right)
+        table.add_row(*row)
 
     console.print(table)
