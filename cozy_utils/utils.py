@@ -14,7 +14,7 @@ import os
 import re
 from typing import List, Tuple
 
-from helpers import (
+from .helpers import (
     _DEFAULT_EXCLUDES,
     _load_gitignore,
     _colorize_dir,
@@ -23,6 +23,7 @@ from helpers import (
     customize,
     _iter_files,
     _colorize_file,
+    _highlight_line,
     _highlight_matches,
     _detect_language,
     _rich_colorize_file,
@@ -87,7 +88,6 @@ def search_tree(
     # ── Rich setup ──────────────────────────────────────────────
     try:
         from rich.console import Console
-        from rich.syntax import Syntax
         from rich.text import Text
 
         console = Console(force_terminal=True, color_system="truecolor")
@@ -137,19 +137,7 @@ def search_tree(
 
             if lang:
                 # ── Rich + rich.Syntax path ─────────────────────────
-                syntax = Syntax(
-                    line_text,
-                    lang,
-                    theme=theme,
-                    line_numbers=False,
-                    word_wrap=False,
-                    padding=0,
-                )
-                with console.capture() as capture:
-                    console.print(syntax, end="")
-                ansi_str = capture.get().rstrip("\n")
-
-                text = Text.from_ansi(ansi_str)
+                text = _highlight_line(console, line_text, lang, theme)
                 for m in matches:
                     text.stylize("bold on bright_yellow", m.start(), m.end())
 

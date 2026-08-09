@@ -1,7 +1,9 @@
 import argparse
-from utils import list_tree, search_tree
 from typing import List
 import sys
+
+from .diff import diff_files
+from .utils import list_tree, search_tree
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -31,6 +33,16 @@ def _build_parser() -> argparse.ArgumentParser:
     p_search.add_argument("--regex", action="store_true")
     p_search.add_argument("--max-per-file", type=int, dest="max_matches_per_file")
 
+    p_diff = sub.add_parser("diff", help="Show a syntax-highlighted diff between two files")
+    p_diff.add_argument("file_a")
+    p_diff.add_argument("file_b")
+    p_diff.add_argument(
+        "--side-by-side",
+        dest="side_by_side",
+        action="store_true",
+        help="Render the diff as two aligned columns instead of unified",
+    )
+
     return parser
 
 
@@ -51,6 +63,9 @@ def main(argv: List[str] | None = None) -> int:
             regex=ns.regex,
             max_matches_per_file=ns.max_matches_per_file,
         )
+        return 0
+    if ns.cmd == "diff":
+        diff_files(ns.file_a, ns.file_b, side_by_side=ns.side_by_side)
         return 0
 
     parser.print_help()

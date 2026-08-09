@@ -413,6 +413,29 @@ def _detect_language(filepath: str) -> str | None:
         ".vimrc": "vim",
     }.get(ext)
 
+def _highlight_line(console, line_text: str, lang: str | None, theme: str = "monokai"):
+    """Render a single line of code as a Rich `Text` via Pygments/`rich.Syntax`.
+
+    Renders through `console.capture()` and reparses the ANSI back into a
+    `Text` (rather than a raw string) so callers can layer additional styling
+    (e.g. match highlighting, diff row backgrounds) on top with `.stylize()`.
+    Falls back to a plain, unstyled `Text` when `lang` is unknown/None so
+    callers never need a separate no-highlighting branch.
+    """
+    from rich.syntax import Syntax
+    from rich.text import Text
+
+    if not lang:
+        return Text(line_text)
+
+    syntax = Syntax(
+        line_text, lang, theme=theme, line_numbers=False, word_wrap=False, padding=0
+    )
+    with console.capture() as capture:
+        console.print(syntax, end="")
+    return Text.from_ansi(capture.get().rstrip("\n"))
+
+
 def _rich_colorize_file(name: str):
     """Return a Rich Text object with the same half-color styling as _colorize_file."""
     from rich.text import Text
