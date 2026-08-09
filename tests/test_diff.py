@@ -53,6 +53,25 @@ def test_diff_files_unified_shows_added_and_removed_lines(tmp_path):
     assert 'print("done")' in out
 
 
+def test_diff_files_prints_colorized_header_with_both_paths(tmp_path):
+    a, b = _write_pair(tmp_path)
+    console = Console(record=True, width=200)
+    diff_files(a, b, side_by_side=False, console=console)
+    out = console.export_text().replace("\n", " ")
+
+    assert f"{a} -> {b}" in out
+
+
+def test_diff_files_prints_insertion_deletion_stat_summary(tmp_path):
+    a, b = _write_pair(tmp_path)
+    console = Console(record=True, width=120)
+    diff_files(a, b, side_by_side=False, console=console)
+    out = console.export_text()
+
+    # one line changed (1 deletion + 1 addition) plus one added line
+    assert "+2 -1" in out
+
+
 def test_diff_files_unified_no_differences(tmp_path):
     a = tmp_path / "a.py"
     a.write_text("same\n")
@@ -75,6 +94,16 @@ def test_diff_files_side_by_side_aligns_both_files(tmp_path):
     assert "return 1" in out
     assert "return 2" in out
     assert 'print("done")' in out
+
+
+def test_diff_files_side_by_side_has_line_number_gutters(tmp_path):
+    a, b = _write_pair(tmp_path)
+    console = Console(record=True, width=120)
+    diff_files(a, b, side_by_side=True, console=console)
+    out = console.export_text()
+
+    # one "#" gutter column per side
+    assert out.count("#") == 2
 
 
 def test_diff_files_side_by_side_marks_changed_rows(tmp_path):

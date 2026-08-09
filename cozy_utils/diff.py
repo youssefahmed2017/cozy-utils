@@ -6,20 +6,24 @@ from __future__ import annotations
 
 import difflib
 import os
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
+from rich.box import ROUNDED
 from rich.console import Console
+from rich.panel import Panel
 from rich.syntax import Syntax
 from rich.table import Table
 from rich.text import Text
 
-from .helpers import _detect_language, _highlight_line
+from .helpers import _detect_language, _highlight_line, _rich_colorize_file
 
 _THEME = "monokai"
 
 _DELETE_STYLE = "on rgb(65,20,20)"
 _INSERT_STYLE = "on rgb(20,60,25)"
 _REPLACE_STYLE = "on rgb(60,55,20)"
+
+_ROW_STYLE = {"delete": _DELETE_STYLE, "insert": _INSERT_STYLE, "replace": _REPLACE_STYLE}
 
 
 def read(path: str, line_numbers: bool = True) -> None:
@@ -43,6 +47,24 @@ def _read_lines(path: str) -> List[str]:
         return f.read().splitlines()
 
 
+def _diff_header(path_a: str, path_b: str) -> Text:
+    return Text.assemble(
+        _rich_colorize_file(path_a), Text(" -> ", style="dim"), _rich_colorize_file(path_b)
+    )
+
+
+def _diff_stats(diff_lines: List[str]) -> Tuple[int, int]:
+    additions = sum(1 for l in diff_lines if l.startswith("+") and not l.startswith("+++"))
+    deletions = sum(1 for l in diff_lines if l.startswith("-") and not l.startswith("---"))
+    return additions, deletions
+
+
+def _stat_summary(additions: int, deletions: int) -> Text:
+    return Text.assemble(
+        (f"+{additions}", "bold green"), " ", (f"-{deletions}", "bold red")
+    )
+
+
 def diff_files(
     path_a: str,
     path_b: str,
@@ -53,41 +75,40 @@ def diff_files(
     """Print a syntax-highlighted diff between two files.
 
     Unified mode renders a standard unified diff through Pygments' own
-    "diff" lexer, so +/-/@@ lines get colored the same way any other
-    language does here. Side-by-side mode aligns both files into two
-    columns via `difflib.SequenceMatcher`, highlighting each side in its
-    own language (resolved independently per file) with a background color
-    per row for inserted/deleted/replaced lines.
+    "diff" lexer, boxed in a panel, so +/-/@@ lines get colored the same
+    way any other language does here. Side-by-side mode aligns both files
+    into two line-numbered columns via `difflib.SequenceMatcher`,
+    highlighting each side in its own language (resolved independently per
+    file) with a background color per row for inserted/deleted/replaced
+    lines. Both modes share the same colorized file header and a trailing
+    `+N -M` line-count summary, matching the look of `tree`/`search`.
     """
     lines_a = _read_lines(path_a)
     lines_b = _read_lines(path_b)
     console = console or Console()
 
-    if side_by_side:
-        _print_side_by_side(console, path_a, path_b, lines_a, lines_b, theme)
-    else:
-        _print_unified(console, path_a, path_b, lines_a, lines_b, theme)
+    console.print(_diff_header(path_a, path_b))
 
-
-def _print_unified(
-    console: Console,
-    path_a: str,
-    path_b: str,
-    lines_a: List[str],
-    lines_b: List[str],
-    theme: str,
-) -> None:
-    diff_lines = list(
-        difflib.unified_diff(
-            lines_a, lines_b, fromfile=path_a, tofile=path_b, lineterm=""
-        )
-    )
+    diff_lines = list(difflib.unified_diff(lines_a, lines_b, lineterm=""))
     if not diff_lines:
         console.print(Text("No differences", style="dim"))
         return
 
-    text = "\n".join(diff_lines)
-    console.print(Syntax(text, "diff", theme=theme, line_numbers=False, word_wrap=False))
+    if side_by_side:
+        _print_side_by_side(console, path_a, path_b, lines_a, lines_b, theme)
+    else:
+        _print_unified(console, diff_lines, theme)
+
+    additions, deletions = _diff_stats(diff_lines)
+    console.print(_stat_summary(additions, deletions))
+
+
+def _print_unified(console: Console, diff_lines: List[str], theme: str) -> None:
+    # diff_lines[:2] are the "--- "/"+++ " file markers from unified_diff();
+    # skip them since `_diff_header` already shows both paths, colorized.
+    text = "\n".join(diff_lines[2:])
+    syntax = Syntax(text, "diff", theme=theme, line_numbers=False, word_wrap=False, padding=(0, 1))
+    console.print(Panel(syntax, box=ROUNDED, border_style="dim", expand=False))
 
 
 def _print_side_by_side(
@@ -101,36 +122,23 @@ def _print_side_by_side(
     lang_a = _detect_language(path_a)
     lang_b = _detect_language(path_b)
 
-    table = Table(show_header=True, header_style="bold", box=None, padding=(0, 1))
-    table.add_column(os.path.basename(path_a), overflow="fold", no_wrap=True, ratio=1)
-    table.add_column(os.path.basename(path_b), overflow="fold", no_wrap=True, ratio=1)
-
-    row_style = {
-        "delete": _DELETE_STYLE,
-        "insert": _INSERT_STYLE,
-        "replace": _REPLACE_STYLE,
-    }
+    table = Table(box=ROUNDED, show_header=True, header_style="bold", padding=(0, 1), expand=True)
+    table.add_column("#", style="dim", justify="right", no_wrap=True)
+    table.add_column(_rich_colorize_file(os.path.basename(path_a)), overflow="fold", no_wrap=True, ratio=1)
+    table.add_column("#", style="dim", justify="right", no_wrap=True)
+    table.add_column(_rich_colorize_file(os.path.basename(path_b)), overflow="fold", no_wrap=True, ratio=1)
 
     matcher = difflib.SequenceMatcher(None, lines_a, lines_b, autojunk=False)
     for tag, i1, i2, j1, j2 in matcher.get_opcodes():
-        a_slice = lines_a[i1:i2]
-        b_slice = lines_b[j1:j2]
-        style = row_style.get(tag)
+        style = _ROW_STYLE.get(tag)
 
-        for i in range(max(len(a_slice), len(b_slice))):
-            a_line = a_slice[i] if i < len(a_slice) else None
-            b_line = b_slice[i] if i < len(b_slice) else None
+        for i in range(max(i2 - i1, j2 - j1)):
+            a_idx, b_idx = i1 + i, j1 + i
+            a_line = lines_a[a_idx] if a_idx < i2 else None
+            b_line = lines_b[b_idx] if b_idx < j2 else None
 
-            left = (
-                _highlight_line(console, a_line, lang_a, theme)
-                if a_line is not None
-                else Text("")
-            )
-            right = (
-                _highlight_line(console, b_line, lang_b, theme)
-                if b_line is not None
-                else Text("")
-            )
+            left = _highlight_line(console, a_line, lang_a, theme) if a_line is not None else Text("")
+            right = _highlight_line(console, b_line, lang_b, theme) if b_line is not None else Text("")
 
             if style:
                 if a_line is not None:
@@ -138,6 +146,8 @@ def _print_side_by_side(
                 if b_line is not None:
                     right.stylize(style)
 
-            table.add_row(left, right)
+            a_no = str(a_idx + 1) if a_line is not None else ""
+            b_no = str(b_idx + 1) if b_line is not None else ""
+            table.add_row(a_no, left, b_no, right)
 
     console.print(table)
