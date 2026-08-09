@@ -294,11 +294,14 @@ class Pipe:
         return self
 
     def trace(self):
-        for i, (op, val) in enumerate(self.history):
+        # "->" rather than a Unicode arrow deliberately -- plain print() on a
+        # legacy (non-UTF-8) Windows console codepage can't encode U+2192,
+        # the same failure mode diff.py's header hit for the same reason.
+        for i, (op, val, branch) in enumerate(self.history):
             if op is None:
-                print(f"[0] START → {val}")
+                print(f"[0] START -> {val}")
             else:
-                print(f"[{i}] {op} → {val}")
+                print(f"[{i}] (branch {branch}) {op} -> {val}")
 
         print("END\n")
         return self

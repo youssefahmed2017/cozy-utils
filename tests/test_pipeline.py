@@ -190,3 +190,53 @@ def test_where_filter_skips_records_missing_field(monkeypatch, capsys):
     _feed_stdin(monkeypatch, [{"name": "a"}, {"name": "b", "size": 5000}])
     pipeline.where_filter("size", op=">", value="1000")
     assert [r["name"] for r in _read_jsonl(capsys)] == ["b"]
+
+
+# ── measure ──────────────────────────────────────────────────────
+
+
+def test_measure_computes_aggregate_stats(monkeypatch, capsys):
+    _feed_stdin(monkeypatch, [{"size": 10}, {"size": 20}, {"size": 30}])
+    pipeline.measure("size")
+    [record] = _read_jsonl(capsys)
+    assert record == {
+        "field": "size",
+        "count": 3,
+        "sum": 60,
+        "average": 20.0,
+        "min": 10,
+        "max": 30,
+    }
+
+
+def test_measure_skips_none_and_non_numeric_values(monkeypatch, capsys):
+    _feed_stdin(
+        monkeypatch,
+        [{"size": 10}, {"size": None}, {"size": "not a number"}, {"other": 1}],
+    )
+    pipeline.measure("size")
+    [record] = _read_jsonl(capsys)
+    assert record["count"] == 1
+    assert record["sum"] == 10
+
+
+def test_measure_excludes_booleans(monkeypatch, capsys):
+    _feed_stdin(monkeypatch, [{"flag": True}, {"flag": False}, {"flag": 5}])
+    pipeline.measure("flag")
+    [record] = _read_jsonl(capsys)
+    assert record["count"] == 1
+    assert record["sum"] == 5
+
+
+def test_measure_no_matching_values_returns_zero_count(monkeypatch, capsys):
+    _feed_stdin(monkeypatch, [{"name": "a"}, {"name": "b"}])
+    pipeline.measure("size")
+    [record] = _read_jsonl(capsys)
+    assert record == {
+        "field": "size",
+        "count": 0,
+        "sum": None,
+        "average": None,
+        "min": None,
+        "max": None,
+    }

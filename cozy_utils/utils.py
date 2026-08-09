@@ -31,6 +31,7 @@ from .helpers import (
     _ps_mode,
     _rich_colorize_dir,
     _rich_colorize_file,
+    _walk_entries,
 )
 from .pipeline import emit_objects
 
@@ -40,15 +41,23 @@ def list_tree(
     connectors: bool = True,
     exclude: List[str] | None = None,
     use_gitignore: bool = True,
+    as_object: bool = False,
 ) -> None:
     """Prints a directory tree like PowerShell's `tree /F`.
 
     The function respects `exclude` and .gitignore (when use_gitignore is True).
+    `as_object=True` emits one record per entry (recursively) through the
+    object pipeline instead -- `list_dir`'s `--as-object`, but walking the
+    whole tree rather than one level.
     """
     if exclude is None:
         exclude = _DEFAULT_EXCLUDES
 
     gitignore = _load_gitignore(path) if use_gitignore else ([], [])
+
+    if as_object:
+        _tree_as_object(path, exclude, gitignore)
+        return
 
     root_name = os.path.basename(os.path.abspath(path)) or path
     print(_colorize_dir(root_name))
@@ -59,6 +68,33 @@ def list_tree(
     dir_label = "directory" if counts["dirs"] == 1 else "directories"
     file_label = "file" if counts["files"] == 1 else "files"
     print(f"\n{counts['dirs']} {dir_label}, {counts['files']} {file_label}")
+
+
+def _tree_as_object(
+    path: str, exclude: List[str], gitignore: Tuple[List[str], List[str]]
+) -> None:
+    """Build one record per entry across the whole tree and hand off to
+    `pipeline.emit_objects`. Shares `list_dir`'s `{"mode", "modified",
+    "size", "name"}` shape, plus `path` (the entry's `/`-separated path
+    relative to the walked root) since `name` alone isn't unique once
+    multiple directories are involved."""
+    records = []
+    for rel, name, is_dir, full in _walk_entries(path, exclude, gitignore):
+        try:
+            st = os.stat(full)
+        except OSError:
+            continue
+        records.append(
+            {
+                "mode": _ps_mode(full, is_dir),
+                "modified": datetime.fromtimestamp(st.st_mtime).isoformat(timespec="seconds"),
+                "size": None if is_dir else st.st_size,
+                "name": name,
+                "path": rel,
+            }
+        )
+
+    emit_objects(records)
 
 
 def list_dir(

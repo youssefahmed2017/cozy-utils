@@ -22,6 +22,29 @@ def test_list_tree_reports_names_and_counts(tmp_path, capsys, strip_ansi):
     assert "1 directory, 2 files" in out
 
 
+def test_list_tree_as_object_is_recursive_with_relative_paths(tmp_path, capsys):
+    _make_tree(tmp_path)
+    list_tree(str(tmp_path), as_object=True)
+    lines = [json.loads(l) for l in capsys.readouterr().out.splitlines() if l]
+
+    by_path = {r["path"]: r for r in lines}
+    assert by_path["src"]["name"] == "src"
+    assert by_path["src"]["size"] is None
+    assert by_path["src/app.py"]["name"] == "app.py"
+    assert by_path["src/app.py"]["size"] == (tmp_path / "src" / "app.py").stat().st_size
+    assert by_path["README.md"]["name"] == "README.md"
+    # default excludes/gitignore still apply under --as-objects
+    assert not any(p.startswith("__pycache__") for p in by_path)
+
+
+def test_list_tree_as_object_respects_gitignore(tmp_path, capsys):
+    _make_tree(tmp_path)
+    (tmp_path / ".gitignore").write_text("README.md\n")
+    list_tree(str(tmp_path), as_object=True)
+    lines = [json.loads(l) for l in capsys.readouterr().out.splitlines() if l]
+    assert not any(r["name"] == "README.md" for r in lines)
+
+
 def test_list_tree_default_excludes_pycache(tmp_path, capsys):
     _make_tree(tmp_path)
     list_tree(str(tmp_path))

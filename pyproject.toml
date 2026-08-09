@@ -21,3 +21,4 @@ toolbox = "cozy_utils.main:main"
 
 [tool.setuptools]
 packages = ["cozy_utils"]
+

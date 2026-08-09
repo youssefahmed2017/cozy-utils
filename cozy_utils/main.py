@@ -1,12 +1,13 @@
 import argparse
-from typing import List
+from typing import Dict, List
 import sys
 
-from .diff import diff_files
+from .diff import diff_files, read as read_file
 from .mathpipes import run_expression
 from .pipeline import (
     _COMPARISONS,
     emit_objects,
+    measure,
     select_fields,
     select_first,
     select_last,
@@ -15,9 +16,146 @@ from .pipeline import (
 )
 from .utils import list_dir, list_tree, search_tree
 
+# Grouping is purely cosmetic (for `_print_root_help`) -- argparse's own
+# subparsers have no notion of category, so this is a hand-kept list of
+# (heading, [subcommand names]) rather than anything derived structurally.
+_COMMAND_GROUPS = [
+    ("File tools", ["tree", "search", "diff", "read", "list"]),
+    ("Object pipeline", ["Where", "Sort-By", "Select", "Select-First", "Select-Last", "Measure"]),
+    ("Math", ["math"]),
+]
+
+
+class _ToolboxArgumentParser(argparse.ArgumentParser):
+    """An `ArgumentParser` that prints a Rich-rendered help screen instead
+    of argparse's own usage block -- the root instance gets the grouped
+    command list (`_print_root_help`), every subcommand gets its own
+    usage/arguments/options rendering (`_print_command_help`).
+    `add_subparsers()` hands subcommands this same class (that's how
+    argparse works: it defaults `parser_class` to `type(self)`), so
+    `_is_root` is what distinguishes "the top-level `toolbox` parser" from
+    "a per-command parser" here.
+    """
+
+    _is_root = False
+
+    def print_help(self, file=None) -> None:
+        try:
+            if self._is_root:
+                _print_root_help(self)
+            else:
+                _print_command_help(self)
+        except Exception:
+            # Help output must never itself crash -- fall back to the
+            # plain argparse rendering if the Rich version breaks for any
+            # reason (e.g. a future argparse internals change, since both
+            # renderers lean on argparse's own private formatting helpers).
+            super().print_help(file)
+
+
+def _subcommand_help(parser: argparse.ArgumentParser) -> Dict[str, str]:
+    """Pull each subcommand's `help=` string straight from the parser that
+    already has it (`sub.add_parser(name, help=...)`), so `_print_root_help`
+    has one source of truth instead of a second, driftable copy of every
+    description."""
+    for action in parser._subparsers._group_actions:
+        if isinstance(action, argparse._SubParsersAction):
+            return {choice.dest: (choice.help or "") for choice in action._choices_actions}
+    return {}
+
+
+def _print_root_help(parser: argparse.ArgumentParser) -> None:
+    from rich.console import Console
+    from rich.table import Table
+    from rich.text import Text
+
+    console = Console()
+    help_by_name = _subcommand_help(parser)
+
+    console.print(Text("Cozy-Utils", style="bold cyan"))
+    console.print(
+        Text(
+            "A GNU-coreutils-style toolbox with a PowerShell-flavored object pipeline.",
+            style="dim",
+        )
+    )
+    console.print()
+    console.print(Text.assemble(("Usage: ", "bold"), "toolbox <command> [options]"))
+
+    for title, names in _COMMAND_GROUPS:
+        console.print()
+        console.print(Text(title, style="bold underline"))
+        table = Table(show_header=False, box=None, padding=(0, 2, 0, 2))
+        table.add_column(style="bold green")
+        table.add_column()
+        for name in names:
+            table.add_row(name, help_by_name.get(name, ""))
+        console.print(table)
+
+    console.print()
+    console.print(
+        Text("Run `toolbox <command> --help` for details on a specific command.", style="dim")
+    )
+
+
+def _print_command_help(parser: argparse.ArgumentParser) -> None:
+    """Render one subcommand's own help (`toolbox <command> --help`).
+
+    The usage line comes straight from `parser.format_usage()` (re-styled,
+    prefix stripped) rather than being hand-built, since it already
+    correctly handles wrapping, `nargs` (`[comparison ...]`), and
+    mutually-exclusive-group bracket/pipe syntax (`[--like L | --gt V |
+    ...]`) -- all genuinely fiddly to reproduce by hand. Each
+    argument/flag's left-hand column reuses argparse's own
+    `HelpFormatter._format_action_invocation` for the same reason (e.g.
+    "-h, --help", "--like LIKE") -- only the surrounding color/table layout
+    is this project's.
+    """
+    from rich.console import Console
+    from rich.table import Table
+    from rich.text import Text
+
+    console = Console()
+    formatter = parser._get_formatter()
+
+    # A formatter built at argparse's normal (terminal-width-derived) width
+    # pre-wraps the usage line with its own indentation-aligned newlines;
+    # Rich then re-wraps that independently to fit *its* width, breaking
+    # the alignment. Building a second formatter at a huge width instead
+    # gets one long unwrapped line, so Rich is the only thing wrapping it.
+    wide_formatter = parser.formatter_class(prog=parser.prog, width=10_000)
+    wide_formatter.add_usage(parser.usage, parser._actions, parser._mutually_exclusive_groups)
+    usage = wide_formatter.format_help().strip()
+    if usage.lower().startswith("usage:"):
+        usage = usage[len("usage:") :].strip()
+    console.print(Text.assemble(("Usage: ", "bold"), usage))
+
+    if parser.description:
+        console.print()
+        console.print(Text(parser.description, style="dim"))
+
+    positionals = [a for a in parser._actions if not a.option_strings]
+    optionals = [a for a in parser._actions if a.option_strings]
+
+    def _section(title: str, actions: list) -> None:
+        if not actions:
+            return
+        console.print()
+        console.print(Text(title, style="bold underline"))
+        table = Table(show_header=False, box=None, padding=(0, 2, 0, 2))
+        table.add_column(style="bold green")
+        table.add_column()
+        for action in actions:
+            table.add_row(formatter._format_action_invocation(action), action.help or "")
+        console.print(table)
+
+    _section("Arguments", positionals)
+    _section("Options", optionals)
+
 
 def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="toolbox", description="Cozy-Utils")
+    parser = _ToolboxArgumentParser(prog="toolbox", description="Cozy-Utils")
+    parser._is_root = True
     sub = parser.add_subparsers(dest="cmd")
 
     p_tree = sub.add_parser("tree", help="Print directory tree")
@@ -33,6 +171,13 @@ def _build_parser() -> argparse.ArgumentParser:
         dest="use_gitignore",
         action="store_false",
         help="Ignore .gitignore",
+    )
+    p_tree.add_argument(
+        "--as-object",
+        "--as-objects",
+        dest="as_object",
+        action="store_true",
+        help="Emit one record per entry, recursively (a table on a terminal, JSON Lines when piped)",
     )
 
     p_search = sub.add_parser("search", help="Search files for pattern")
@@ -52,6 +197,24 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Render the diff as two aligned columns instead of unified",
     )
+    p_diff.add_argument(
+        "--no-line-numbers",
+        dest="line_numbers",
+        action="store_false",
+        help="Don't show line numbers",
+    )
+
+    p_read = sub.add_parser("read", help="Print a file with syntax highlighting")
+    p_read.add_argument("path")
+    p_read.add_argument(
+        "--no-line-numbers",
+        dest="line_numbers",
+        action="store_false",
+        help="Don't show line numbers",
+    )
+    p_read_range = p_read.add_mutually_exclusive_group()
+    p_read_range.add_argument("--first", type=int, metavar="N", help="Show only the first N lines")
+    p_read_range.add_argument("--last", type=int, metavar="N", help="Show only the last N lines")
 
     p_list = sub.add_parser("list", help="List directory contents (like ls)")
     p_list.add_argument("path", nargs="?", default=".")
@@ -111,6 +274,13 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_select_last.add_argument("count", type=int)
 
+    p_measure = sub.add_parser(
+        "Measure",
+        help="Aggregate a numeric field over piped JSON-Lines records (reads stdin): "
+        "count/sum/average/min/max",
+    )
+    p_measure.add_argument("field")
+
     p_math = sub.add_parser(
         "math", help="Evaluate a Pipe/Math expression, e.g. pipe(5).add(1).mul(2)"
     )
@@ -125,7 +295,12 @@ def main(argv: List[str] | None = None) -> int:
     ns = parser.parse_args(argv)
 
     if ns.cmd == "tree":
-        list_tree(ns.path, connectors=ns.connectors, use_gitignore=ns.use_gitignore)
+        list_tree(
+            ns.path,
+            connectors=ns.connectors,
+            use_gitignore=ns.use_gitignore,
+            as_object=ns.as_object,
+        )
         return 0
     if ns.cmd == "search":
         search_tree(
@@ -138,7 +313,12 @@ def main(argv: List[str] | None = None) -> int:
         )
         return 0
     if ns.cmd == "diff":
-        diff_files(ns.file_a, ns.file_b, side_by_side=ns.side_by_side)
+        diff_files(
+            ns.file_a, ns.file_b, side_by_side=ns.side_by_side, line_numbers=ns.line_numbers
+        )
+        return 0
+    if ns.cmd == "read":
+        read_file(ns.path, line_numbers=ns.line_numbers, first=ns.first, last=ns.last)
         return 0
     if ns.cmd == "list":
         list_dir(ns.path, use_gitignore=ns.use_gitignore, as_object=ns.as_object)
@@ -188,6 +368,9 @@ def main(argv: List[str] | None = None) -> int:
         return 0
     if ns.cmd == "Select-Last":
         select_last(ns.count)
+        return 0
+    if ns.cmd == "Measure":
+        measure(ns.field)
         return 0
     if ns.cmd == "math":
         records = run_expression(ns.expression)

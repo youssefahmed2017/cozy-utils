@@ -22,6 +22,12 @@ def test_build_parser_tree_flags():
     assert ns.use_gitignore is False
 
 
+def test_build_parser_tree_as_object_aliases():
+    assert _build_parser().parse_args(["tree"]).as_object is False
+    assert _build_parser().parse_args(["tree", "--as-object"]).as_object is True
+    assert _build_parser().parse_args(["tree", "--as-objects"]).as_object is True
+
+
 def test_build_parser_search_flags():
     ns = _build_parser().parse_args(
         ["search", "pat", "some/dir", "--ignore-case", "--regex", "--max-per-file", "3"]
@@ -39,6 +45,37 @@ def test_build_parser_diff_defaults():
     assert ns.file_a == "a.py"
     assert ns.file_b == "b.py"
     assert ns.side_by_side is False
+    assert ns.line_numbers is True
+
+
+def test_build_parser_diff_no_line_numbers():
+    ns = _build_parser().parse_args(["diff", "a.py", "b.py", "--no-line-numbers"])
+    assert ns.line_numbers is False
+
+
+def test_build_parser_read_defaults():
+    ns = _build_parser().parse_args(["read", "a.py"])
+    assert ns.cmd == "read"
+    assert ns.path == "a.py"
+    assert ns.line_numbers is True
+    assert ns.first is None
+    assert ns.last is None
+
+
+def test_build_parser_read_first_and_last():
+    assert _build_parser().parse_args(["read", "a.py", "--first", "5"]).first == 5
+    assert _build_parser().parse_args(["read", "a.py", "--last", "5"]).last == 5
+
+
+def test_build_parser_read_first_last_mutually_exclusive():
+    with pytest.raises(SystemExit):
+        _build_parser().parse_args(["read", "a.py", "--first", "5", "--last", "5"])
+
+
+def test_build_parser_measure():
+    ns = _build_parser().parse_args(["Measure", "size"])
+    assert ns.cmd == "Measure"
+    assert ns.field == "size"
 
 
 def test_build_parser_diff_side_by_side_flag():
@@ -52,10 +89,65 @@ def test_main_no_command_prints_help_and_returns_1(capsys):
     assert "usage" in out.lower()
 
 
+def test_main_no_command_help_shows_grouped_commands(capsys):
+    main([])
+    out = capsys.readouterr().out
+    assert "File tools" in out
+    assert "Object pipeline" in out
+    assert "Math" in out
+    assert "tree" in out
+    assert "Where" in out
+    assert "math" in out
+    assert "Run `toolbox <command> --help`" in out
+
+
+def test_main_help_flag_exits_0_with_same_grouped_content(capsys):
+    with pytest.raises(SystemExit) as exc_info:
+        main(["--help"])
+    assert exc_info.value.code == 0
+    out = capsys.readouterr().out
+    assert "Object pipeline" in out
+
+
+def test_subcommand_help_uses_custom_renderer(capsys):
+    with pytest.raises(SystemExit) as exc_info:
+        main(["Where", "-h"])
+    assert exc_info.value.code == 0
+    out = capsys.readouterr().out
+
+    assert "Usage: toolbox Where" in out
+    assert "Arguments" in out
+    assert "Options" in out
+    assert "--gt VALUE" in out
+    assert "field > VALUE" in out
+    # this is the custom renderer's own section headers, not argparse's
+    # default "positional arguments:"/"options:" wording
+    assert "positional arguments:" not in out
+
+
+def test_subcommand_help_with_no_optionals_still_renders(capsys):
+    with pytest.raises(SystemExit) as exc_info:
+        main(["Select-First", "-h"])
+    assert exc_info.value.code == 0
+    out = capsys.readouterr().out
+    assert "Usage: toolbox Select-First" in out
+    assert "Arguments" in out
+    assert "count" in out
+
+
 def test_main_tree_returns_0(tmp_path, capsys):
     (tmp_path / "file.txt").write_text("hi\n")
     assert main(["tree", str(tmp_path)]) == 0
     assert "file.txt" in capsys.readouterr().out
+
+
+def test_main_tree_as_objects_returns_0(tmp_path, capsys):
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "file.txt").write_text("hi\n")
+    assert main(["tree", str(tmp_path), "--as-objects"]) == 0
+    lines = [json.loads(l) for l in capsys.readouterr().out.splitlines() if l]
+    by_path = {r["path"]: r for r in lines}
+    assert by_path["sub/file.txt"]["name"] == "file.txt"
 
 
 def test_main_search_returns_0(tmp_path, capsys):
@@ -83,6 +175,38 @@ def test_main_diff_side_by_side_returns_0(tmp_path, capsys):
     assert main(["diff", str(a), str(b), "--side-by-side"]) == 0
     out = capsys.readouterr().out
     assert "a.txt" in out and "b.txt" in out
+
+
+def test_main_read_returns_0(tmp_path, capsys):
+    path = tmp_path / "f.py"
+    path.write_text("x = 1\n")
+    assert main(["read", str(path)]) == 0
+    assert "x = 1" in capsys.readouterr().out
+
+
+def test_main_read_first_returns_0(tmp_path, capsys):
+    path = tmp_path / "f.txt"
+    path.write_text("\n".join(f"line{i}" for i in range(1, 11)) + "\n")
+    assert main(["read", str(path), "--first", "2"]) == 0
+    out = capsys.readouterr().out
+    assert "line1" in out and "line2" in out
+    assert "line3" not in out
+
+
+def test_main_read_last_returns_0(tmp_path, capsys):
+    path = tmp_path / "f.txt"
+    path.write_text("\n".join(f"line{i}" for i in range(1, 11)) + "\n")
+    assert main(["read", str(path), "--last", "2"]) == 0
+    out = capsys.readouterr().out
+    assert "line9" in out and "line10" in out
+    assert "line8" not in out
+
+
+def test_main_measure_returns_0(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "stdin", io.StringIO('{"size": 10}\n{"size": 20}\n'))
+    assert main(["Measure", "size"]) == 0
+    lines = [json.loads(l) for l in capsys.readouterr().out.splitlines() if l]
+    assert lines == [{"field": "size", "count": 2, "sum": 30, "average": 15.0, "min": 10, "max": 20}]
 
 
 def test_build_parser_list_defaults():
@@ -191,6 +315,33 @@ def test_main_where_conflicting_sources_returns_1(monkeypatch, capsys):
     monkeypatch.setattr(sys, "stdin", io.StringIO('{"size": 1}\n'))
     assert main(["Where", "size", ">", "1", "--gt", "1"]) == 1
     assert "exactly one" in capsys.readouterr().out
+
+
+def test_main_tree_pipeline_end_to_end(tmp_path, capsys, monkeypatch):
+    (tmp_path / "small.txt").write_text("x")
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "big.txt").write_text("x" * 2000)
+
+    assert main(["tree", str(tmp_path), "--as-objects"]) == 0
+    listed = capsys.readouterr().out
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO(listed))
+    assert main(["Where", "size", "--gt", "1000"]) == 0
+    filtered = capsys.readouterr().out
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO(filtered))
+    assert main(["Sort-By", "size,name", "--descending"]) == 0
+    sorted_out = capsys.readouterr().out
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO(sorted_out))
+    assert main(["Select", "name,size"]) == 0
+    selected = capsys.readouterr().out
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO(selected))
+    assert main(["Select-First", "10"]) == 0
+    final = [json.loads(l) for l in capsys.readouterr().out.splitlines() if l]
+
+    assert final == [{"name": "big.txt", "size": 2000}]
 
 
 def test_main_pipeline_end_to_end(tmp_path, capsys, monkeypatch):

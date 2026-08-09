@@ -178,6 +178,48 @@ def select_first(count: int) -> None:
     emit_objects(records[:count])
 
 
+def measure(field: str) -> None:
+    """Aggregate a numeric `field` across piped records into one summary
+    record -- `count`/`sum`/`average`/`min`/`max`, PowerShell's
+    `Measure-Object` -- the pipeline's one aggregating verb, everything
+    else here filters/reorders/reshapes without collapsing records
+    together. Non-numeric and missing values (e.g. `size` on a directory
+    record, which is `None`) are dropped before aggregating rather than
+    raising -- explicit booleans are excluded too (`bool` is a subclass of
+    `int` in Python, but a mix of `True`/`False` isn't a "number" a caller
+    asking to measure `size` would expect to see averaged in).
+    """
+    records = read_objects_from_stdin()
+    if records is None:
+        return
+
+    values = [
+        r.get(field)
+        for r in records
+        if isinstance(r.get(field), (int, float)) and not isinstance(r.get(field), bool)
+    ]
+
+    if not values:
+        emit_objects(
+            [{"field": field, "count": 0, "sum": None, "average": None, "min": None, "max": None}]
+        )
+        return
+
+    total = sum(values)
+    emit_objects(
+        [
+            {
+                "field": field,
+                "count": len(values),
+                "sum": total,
+                "average": total / len(values),
+                "min": min(values),
+                "max": max(values),
+            }
+        ]
+    )
+
+
 def _coerce_pair(actual: Any, target_text: str):
     """Coerce `target_text` (always a raw argv string) to compare sensibly
     against `actual` (a JSON-decoded value: str/int/float/bool/None).

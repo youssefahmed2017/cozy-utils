@@ -26,20 +26,45 @@ _REPLACE_STYLE = "on rgb(60,55,20)"
 _ROW_STYLE = {"delete": _DELETE_STYLE, "insert": _INSERT_STYLE, "replace": _REPLACE_STYLE}
 
 
-def read(path: str, line_numbers: bool = True) -> None:
+def read(
+    path: str,
+    line_numbers: bool = True,
+    first: Optional[int] = None,
+    last: Optional[int] = None,
+    console: Optional[Console] = None,
+) -> None:
     """Print a single file with syntax highlighting.
 
     Language is resolved via `helpers._detect_language` (extension/filename
     -> Pygments lexer name) rather than a raw file-extension guess, so it
     covers the same filenames/extensions `search_tree` recognizes and never
     raises for one it doesn't -- unhighlighted plain text is the fallback.
+
+    `first`/`last` (mutually exclusive) show only that many lines from the
+    start/end, via `Syntax`'s own `line_range` -- so the gutter still shows
+    each line's real position in the file rather than renumbering from 1,
+    the same way `head`/`tail` would if this used ranges of a full file
+    rather than head/tail's own line-count semantics.
     """
+    if first is not None and last is not None:
+        raise ValueError("first and last are mutually exclusive")
+
     with open(path, "r", encoding="utf-8") as f:
         code = f.read()
 
     lang = _detect_language(path) or "text"
-    syntax = Syntax(code, lang, line_numbers=line_numbers, theme=_THEME)
-    Console().print(syntax)
+
+    line_range = None
+    if first is not None:
+        line_range = (1, first)
+    elif last is not None:
+        total = len(code.splitlines())
+        line_range = (max(1, total - last + 1), total)
+
+    syntax = Syntax(
+        code, lang, line_numbers=line_numbers, theme=_THEME, line_range=line_range
+    )
+    (console or Console()).print(syntax)
 
 
 def _read_lines(path: str) -> List[str]:
@@ -71,17 +96,24 @@ def diff_files(
     side_by_side: bool = False,
     theme: str = _THEME,
     console: Optional[Console] = None,
+    line_numbers: bool = True,
 ) -> None:
     """Print a syntax-highlighted diff between two files.
 
     Unified mode renders a standard unified diff through Pygments' own
     "diff" lexer, boxed in a panel, so +/-/@@ lines get colored the same
     way any other language does here. Side-by-side mode aligns both files
-    into two line-numbered columns via `difflib.SequenceMatcher`,
-    highlighting each side in its own language (resolved independently per
-    file) with a background color per row for inserted/deleted/replaced
-    lines. Both modes share the same colorized file header and a trailing
-    `+N -M` line-count summary, matching the look of `tree`/`search`.
+    into two columns via `difflib.SequenceMatcher`, highlighting each side
+    in its own language (resolved independently per file) with a
+    background color per row for inserted/deleted/replaced lines. Both
+    modes share the same colorized file header and a trailing `+N -M`
+    line-count summary, matching the look of `tree`/`search`.
+
+    `line_numbers` (on by default, matching `read()`) numbers the unified
+    diff's own lines via `Syntax`; in side-by-side mode it instead toggles
+    the two "#" gutter columns, since each side's `Syntax` there renders a
+    single isolated line at a time and has no numbering of its own to turn
+    on -- the table supplies it.
     """
     lines_a = _read_lines(path_a)
     lines_b = _read_lines(path_b)
@@ -95,19 +127,21 @@ def diff_files(
         return
 
     if side_by_side:
-        _print_side_by_side(console, path_a, path_b, lines_a, lines_b, theme)
+        _print_side_by_side(console, path_a, path_b, lines_a, lines_b, theme, line_numbers)
     else:
-        _print_unified(console, diff_lines, theme)
+        _print_unified(console, diff_lines, theme, line_numbers)
 
     additions, deletions = _diff_stats(diff_lines)
     console.print(_stat_summary(additions, deletions))
 
 
-def _print_unified(console: Console, diff_lines: List[str], theme: str) -> None:
+def _print_unified(console: Console, diff_lines: List[str], theme: str, line_numbers: bool) -> None:
     # diff_lines[:2] are the "--- "/"+++ " file markers from unified_diff();
     # skip them since `_diff_header` already shows both paths, colorized.
     text = "\n".join(diff_lines[2:])
-    syntax = Syntax(text, "diff", theme=theme, line_numbers=False, word_wrap=False, padding=(0, 1))
+    syntax = Syntax(
+        text, "diff", theme=theme, line_numbers=line_numbers, word_wrap=False, padding=(0, 1)
+    )
     console.print(Panel(syntax, box=ROUNDED, border_style="dim", expand=False))
 
 
@@ -118,14 +152,17 @@ def _print_side_by_side(
     lines_a: List[str],
     lines_b: List[str],
     theme: str,
+    line_numbers: bool,
 ) -> None:
     lang_a = _detect_language(path_a)
     lang_b = _detect_language(path_b)
 
     table = Table(box=ROUNDED, show_header=True, header_style="bold", padding=(0, 1), expand=True)
-    table.add_column("#", style="dim", justify="right", no_wrap=True)
+    if line_numbers:
+        table.add_column("#", style="dim", justify="right", no_wrap=True)
     table.add_column(_rich_colorize_file(os.path.basename(path_a)), overflow="fold", no_wrap=True, ratio=1)
-    table.add_column("#", style="dim", justify="right", no_wrap=True)
+    if line_numbers:
+        table.add_column("#", style="dim", justify="right", no_wrap=True)
     table.add_column(_rich_colorize_file(os.path.basename(path_b)), overflow="fold", no_wrap=True, ratio=1)
 
     matcher = difflib.SequenceMatcher(None, lines_a, lines_b, autojunk=False)
@@ -146,8 +183,13 @@ def _print_side_by_side(
                 if b_line is not None:
                     right.stylize(style)
 
-            a_no = str(a_idx + 1) if a_line is not None else ""
-            b_no = str(b_idx + 1) if b_line is not None else ""
-            table.add_row(a_no, left, b_no, right)
+            row = []
+            if line_numbers:
+                row.append(str(a_idx + 1) if a_line is not None else "")
+            row.append(left)
+            if line_numbers:
+                row.append(str(b_idx + 1) if b_line is not None else "")
+            row.append(right)
+            table.add_row(*row)
 
     console.print(table)

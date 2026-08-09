@@ -30,6 +30,19 @@ def test_undo_pops_last_history_entry():
     assert len(p.history) == 1
 
 
+def test_trace_prints_one_line_per_history_entry(capsys):
+    # regression: trace() unpacked history entries as 2-tuples (op, val)
+    # after they became 3-tuples (op, val, branch_id) for branch tracking,
+    # raising "too many values to unpack" on any call.
+    p = Math().pipe(5).add(1).branch().add(1)
+    p.trace()
+    out = capsys.readouterr().out
+    assert "START" in out
+    assert "add" in out
+    assert "branch 1" in out
+    assert "END" in out
+
+
 def test_reset_clears_history_and_branch_id():
     p = Math().pipe(5).add(1).branch().add(1)
     p.reset()
@@ -49,6 +62,15 @@ def test_run_expression_matches_hand_traced_example():
         {"branch": 1, "op": "branch", "value": 180},
         {"branch": 1, "op": "add", "value": 226},
     ]
+
+
+def test_run_expression_with_list_ops_and_trace(capsys):
+    records = run_expression(
+        "pipe([1,2,3,4,5,5]).add(10).mul(2).mod(7).pow(2).unique().sum()"
+        ".sqrt().mul(100).undo().div(2).branch().add(46).trace()"
+    )
+    assert records[-1] == {"branch": 1, "op": "add", "value": 49.1224989991992}
+    assert "END" in capsys.readouterr().out
 
 
 def test_run_expression_simple_no_calls():

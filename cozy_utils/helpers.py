@@ -279,6 +279,28 @@ def _listdir_filtered(
     return filtered
 
 
+def _walk_entries(
+    path: str,
+    exclude: Iterable[str],
+    gitignore: Tuple[List[str], List[str]],
+    _root: str | None = None,
+) -> Iterator[Tuple[str, str, bool, str]]:
+    """Recursively yield `(rel_path, name, is_dir, full_path)` for every
+    filtered entry under `path`, depth-first, a directory yielded just
+    before its own children -- the record-collecting sibling of `_walk`
+    (which prints instead of yielding), used by `tree --as-objects`.
+    `rel_path` uses `/` regardless of platform, so the JSON Lines output is
+    stable across OSes.
+    """
+    root = _root if _root is not None else path
+    for name, is_dir in _listdir_filtered(path, exclude, gitignore):
+        full = os.path.join(path, name)
+        rel = os.path.relpath(full, root).replace(os.sep, "/")
+        yield rel, name, is_dir, full
+        if is_dir:
+            yield from _walk_entries(full, exclude, gitignore, root)
+
+
 def _walk(
     path: str,
     connectors: bool,

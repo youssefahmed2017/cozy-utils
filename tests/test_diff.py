@@ -13,33 +13,70 @@ def _write_pair(tmp_path):
 
 def test_read_highlights_known_language():
     console = Console(record=True, width=120)
-    import cozy_utils.diff as diff_module
-
-    orig_console_cls = diff_module.Console
-    diff_module.Console = lambda: console
-    try:
-        read(__file__)
-    finally:
-        diff_module.Console = orig_console_cls
-
-    out = console.export_text()
-    assert "def _write_pair" in out
+    read(__file__, console=console)
+    assert "def _write_pair" in console.export_text()
 
 
 def test_read_unknown_extension_does_not_raise(tmp_path):
     path = tmp_path / "notes.unknownext"
     path.write_text("just some text\n")
     console = Console(record=True, width=120)
-    import cozy_utils.diff as diff_module
-
-    orig_console_cls = diff_module.Console
-    diff_module.Console = lambda: console
-    try:
-        read(str(path))
-    finally:
-        diff_module.Console = orig_console_cls
-
+    read(str(path), console=console)
     assert "just some text" in console.export_text()
+
+
+def test_read_default_shows_line_numbers(tmp_path):
+    path = tmp_path / "f.txt"
+    path.write_text("a\nb\nc\n")
+    console = Console(record=True, width=120)
+    read(str(path), console=console)
+    out = console.export_text()
+    assert "1" in out and "2" in out and "3" in out
+
+
+def test_read_no_line_numbers_omits_gutter(tmp_path):
+    path = tmp_path / "f.txt"
+    path.write_text("a\nb\nc\n")
+    console = Console(record=True, width=120)
+    read(str(path), console=console, line_numbers=False)
+    out = console.export_text()
+    # with no gutter, only the file's own three one-character lines remain
+    assert [l.strip() for l in out.splitlines() if l.strip()] == ["a", "b", "c"]
+
+
+def test_read_first_shows_only_first_n_lines_with_real_line_numbers(tmp_path):
+    path = tmp_path / "f.txt"
+    path.write_text("\n".join(f"line{i}" for i in range(1, 21)) + "\n")
+    console = Console(record=True, width=120)
+    read(str(path), console=console, first=3)
+    out = console.export_text()
+
+    assert "line1 " in out or "line1\n" in out or out.strip().startswith("1")
+    assert "line3" in out
+    assert "line4" not in out
+    assert "line20" not in out
+
+
+def test_read_last_shows_only_last_n_lines_with_real_line_numbers(tmp_path):
+    path = tmp_path / "f.txt"
+    path.write_text("\n".join(f"line{i}" for i in range(1, 21)) + "\n")
+    console = Console(record=True, width=120)
+    read(str(path), console=console, last=3)
+    out = console.export_text()
+
+    assert "line18" in out
+    assert "line19" in out
+    assert "line20" in out
+    assert "line17" not in out
+    # gutter should show the real (not renumbered-from-1) line numbers
+    assert "18" in out and "20" in out
+
+
+def test_read_first_and_last_together_raises():
+    import pytest
+
+    with pytest.raises(ValueError):
+        read(__file__, first=1, last=1)
 
 
 def test_diff_files_unified_shows_added_and_removed_lines(tmp_path):
@@ -114,3 +151,35 @@ def test_diff_files_side_by_side_marks_changed_rows(tmp_path):
     # changed/added rows should carry an ANSI background-color escape
     styled = console.export_text(styles=True)
     assert "\x1b[" in styled
+
+
+def test_diff_files_side_by_side_no_line_numbers_omits_gutter(tmp_path):
+    a, b = _write_pair(tmp_path)
+    console = Console(record=True, width=120)
+    diff_files(a, b, side_by_side=True, console=console, line_numbers=False)
+    out = console.export_text()
+    assert "#" not in out
+
+
+def test_diff_files_unified_default_shows_line_numbers(tmp_path):
+    a, b = _write_pair(tmp_path)
+    console = Console(record=True, width=120)
+    diff_files(a, b, side_by_side=False, console=console)
+    out = console.export_text()
+    # the unified diff's own line-number gutter (1-indexed hunk header line)
+    assert "1 @@" in out
+
+
+def test_diff_files_unified_no_line_numbers(tmp_path):
+    a, b = _write_pair(tmp_path)
+    console_with = Console(record=True, width=120)
+    diff_files(a, b, side_by_side=False, console=console_with)
+
+    console_without = Console(record=True, width=120)
+    diff_files(a, b, side_by_side=False, console=console_without, line_numbers=False)
+
+    def _panel_top_border(console):
+        return next(l for l in console.export_text().splitlines() if "┌" in l)
+
+    # same content, but the no-line-numbers panel is narrower without a gutter
+    assert len(_panel_top_border(console_without)) < len(_panel_top_border(console_with))
