@@ -183,7 +183,11 @@ def test_diff_files_unified_no_line_numbers(tmp_path):
     )
 
     def _panel_top_border(console):
-        return next(l for l in console.export_text().splitlines() if "┌" in l)
+        return next(
+            l
+            for l in console.export_text().splitlines()
+            if l.lstrip().startswith(("╭", "┌"))  # ROUNDED or square box
+        )
 
     # same content, but the no-line-numbers panel is narrower without a gutter
     assert len(_panel_top_border(console_without)) < len(_panel_top_border(console_with))

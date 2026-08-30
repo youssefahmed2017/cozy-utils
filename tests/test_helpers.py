@@ -8,6 +8,24 @@ def test_customize_no_tty_returns_plain_text(monkeypatch):
     assert helpers.customize(fg="red", styles=["bold"], text="hi") == "hi"
 
 
+def test_color_override_forces_colour_without_a_tty(monkeypatch):
+    monkeypatch.setattr(helpers.sys.stdout, "isatty", lambda: False)
+    helpers.set_color_override(True)
+    try:
+        assert helpers.customize(fg="red", text="hi") == "\033[31mhi\033[0m"
+    finally:
+        helpers.set_color_override(None)
+
+
+def test_color_override_false_suppresses_colour_on_a_tty(monkeypatch):
+    monkeypatch.setattr(helpers.sys.stdout, "isatty", lambda: True)
+    helpers.set_color_override(False)
+    try:
+        assert helpers.customize(fg="red", text="hi") == "hi"
+    finally:
+        helpers.set_color_override(None)
+
+
 def test_customize_force_wraps_in_ansi():
     out = helpers.customize(fg="red", styles=["bold"], text="hi", force=True)
     assert out == "\033[1;31mhi\033[0m"

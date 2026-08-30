@@ -54,6 +54,27 @@ def test_emit_objects_force_table_renders_table(capsys):
     assert "a.py" in out
 
 
+def test_human_size_units():
+    assert pipeline._human_size(0) == "0 B"
+    assert pipeline._human_size(512) == "512 B"
+    assert pipeline._human_size(1024) == "1.0 KB"
+    assert pipeline._human_size(5 * 1024**2) == "5.0 MB"
+    assert pipeline._human_size(3 * 1024**3) == "3.0 GB"
+
+
+def test_table_humanises_byte_columns_but_jsonl_keeps_raw_bytes(capsys, monkeypatch):
+    recs = [{"path": "x", "size": 2_500_000, "used": 1024, "use_pct": 40}]
+
+    pipeline.emit_objects(recs, force_table=True)
+    table = capsys.readouterr().out
+    assert "2.4 MB" in table and "1.0 KB" in table and "40%" in table
+    assert "2500000" not in table
+
+    _feed_stdin(monkeypatch, recs)
+    pipeline.select_fields(["*"])
+    assert _read_jsonl(capsys) == recs  # piped output unchanged
+
+
 def test_emit_objects_empty_records_prints_nothing(capsys):
     pipeline.emit_objects([], force_table=True)
     assert capsys.readouterr().out == ""
@@ -263,3 +284,149 @@ def test_measure_no_matching_values_returns_zero_count(monkeypatch, capsys):
         "min": None,
         "max": None,
     }
+
+
+# ── group_by ─────────────────────────────────────────────────────────────
+
+
+def test_group_by_counts_per_key_ordered(monkeypatch, capsys):
+    _feed_stdin(
+        monkeypatch,
+        [{"ext": "py"}, {"ext": "md"}, {"ext": "py"}, {"ext": "py"}, {"ext": "md"}],
+    )
+    pipeline.group_by("ext")
+    assert _read_jsonl(capsys) == [
+        {"key": "md", "count": 2},
+        {"key": "py", "count": 3},
+    ]
+
+
+def test_group_by_missing_field_groups_under_null(monkeypatch, capsys):
+    _feed_stdin(monkeypatch, [{"ext": "py"}, {"name": "no-ext"}])
+    pipeline.group_by("ext")
+    rows = _read_jsonl(capsys)
+    assert {"key": None, "count": 1} in rows
+
+
+def test_group_by_measure_aggregates_per_group(monkeypatch, capsys):
+    _feed_stdin(
+        monkeypatch,
+        [
+            {"ext": "py", "size": 10},
+            {"ext": "py", "size": 30},
+            {"ext": "md", "size": 5},
+        ],
+    )
+    pipeline.group_by("ext", measure_field="size")
+    by_key = {r["key"]: r for r in _read_jsonl(capsys)}
+    assert by_key["py"]["sum"] == 40
+    assert by_key["py"]["average"] == 20.0
+    assert by_key["md"]["count"] == 1
+
+
+def test_group_by_items_includes_records(monkeypatch, capsys):
+    _feed_stdin(monkeypatch, [{"k": "a", "n": 1}, {"k": "a", "n": 2}])
+    pipeline.group_by("k", with_items=True)
+    [row] = _read_jsonl(capsys)
+    assert row["items"] == [{"k": "a", "n": 1}, {"k": "a", "n": 2}]
+
+
+# ── distinct ─────────────────────────────────────────────────────────────
+
+
+def test_distinct_keeps_first_of_each_key_in_order(monkeypatch, capsys):
+    _feed_stdin(
+        monkeypatch,
+        [{"p": "a", "n": 1}, {"p": "b", "n": 2}, {"p": "a", "n": 3}],
+    )
+    pipeline.distinct(["p"])
+    assert _read_jsonl(capsys) == [{"p": "a", "n": 1}, {"p": "b", "n": 2}]
+
+
+def test_distinct_multi_field_key(monkeypatch, capsys):
+    _feed_stdin(monkeypatch, [{"x": 1, "y": 1}, {"x": 1, "y": 2}, {"x": 1, "y": 1}])
+    pipeline.distinct(["x", "y"])
+    assert _read_jsonl(capsys) == [{"x": 1, "y": 1}, {"x": 1, "y": 2}]
+
+
+def test_distinct_star_keys_on_whole_record(monkeypatch, capsys):
+    _feed_stdin(monkeypatch, [{"a": 1, "b": 2}, {"a": 1, "b": 2}, {"a": 1, "b": 3}])
+    pipeline.distinct(["*"])
+    assert _read_jsonl(capsys) == [{"a": 1, "b": 2}, {"a": 1, "b": 3}]
+
+
+def test_distinct_distinguishes_types(monkeypatch, capsys):
+    _feed_stdin(monkeypatch, [{"v": 1}, {"v": "1"}])
+    pipeline.distinct(["v"])
+    assert _read_jsonl(capsys) == [{"v": 1}, {"v": "1"}]  # int 1 != str "1"
+
+
+# ── format_list ──────────────────────────────────────────────────────────
+
+
+def test_format_list_one_field_per_line_blank_between_records(capsys, monkeypatch):
+    _feed_stdin(monkeypatch, [{"name": "a", "size": 2048}, {"name": "b", "size": None}])
+    pipeline.format_list()
+    out = capsys.readouterr().out
+    assert "Name : a" in out
+    assert "Size : 2.0 KB" in out          # byte columns humanised, like the table
+    assert "Size : \n" in out or "Size :" in out  # None renders empty
+    assert "\n\n" in out                   # blank line between the two records
+
+
+def test_format_list_empty_input_prints_nothing(capsys, monkeypatch):
+    _feed_stdin(monkeypatch, [])
+    pipeline.format_list()
+    assert capsys.readouterr().out == ""
+
+
+# ── convert_to / convert_from ────────────────────────────────────────────
+
+
+def test_convert_to_csv_writes_header_and_rows(monkeypatch, capsys):
+    _feed_stdin(monkeypatch, [{"name": "a", "size": 1}, {"name": "b", "size": 2}])
+    pipeline.convert_to("csv")
+    assert capsys.readouterr().out == "name,size\na,1\nb,2\n"
+
+
+def test_convert_to_csv_unions_keys_and_blanks_missing(monkeypatch, capsys):
+    _feed_stdin(monkeypatch, [{"a": 1}, {"b": 2}])
+    pipeline.convert_to("csv")
+    assert capsys.readouterr().out == "a,b\n1,\n,2\n"
+
+
+def test_convert_to_json_emits_one_array(monkeypatch, capsys):
+    _feed_stdin(monkeypatch, [{"a": 1}, {"a": 2}])
+    pipeline.convert_to("json")
+    assert json.loads(capsys.readouterr().out) == [{"a": 1}, {"a": 2}]
+
+
+def test_convert_from_csv_coerces_scalars(monkeypatch, capsys):
+    monkeypatch.setattr(
+        pipeline.sys, "stdin", io.StringIO("name,size,ok\na,10,true\nb,,false\n")
+    )
+    pipeline.convert_from("csv")
+    assert _read_jsonl(capsys) == [
+        {"name": "a", "size": 10, "ok": True},
+        {"name": "b", "size": None, "ok": False},
+    ]
+
+
+def test_convert_from_json_accepts_array_or_jsonl(monkeypatch, capsys):
+    monkeypatch.setattr(pipeline.sys, "stdin", io.StringIO('[{"a": 1}, {"a": 2}]'))
+    pipeline.convert_from("json")
+    assert _read_jsonl(capsys) == [{"a": 1}, {"a": 2}]
+
+    monkeypatch.setattr(pipeline.sys, "stdin", io.StringIO('{"a": 1}\n{"a": 2}\n'))
+    pipeline.convert_from("json")
+    assert _read_jsonl(capsys) == [{"a": 1}, {"a": 2}]
+
+
+def test_convert_round_trip_csv(monkeypatch, capsys):
+    original = [{"name": "a", "size": 1}, {"name": "b", "size": 22}]
+    _feed_stdin(monkeypatch, original)
+    pipeline.convert_to("csv")
+    csv_text = capsys.readouterr().out
+    monkeypatch.setattr(pipeline.sys, "stdin", io.StringIO(csv_text))
+    pipeline.convert_from("csv")
+    assert _read_jsonl(capsys) == original

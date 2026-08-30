@@ -26,9 +26,12 @@ still works standalone and prints something readable.
 
 from __future__ import annotations
 
+import csv
 import fnmatch
+import io
 import json
 import operator
+import re
 import sys
 from typing import Any, Dict, List, Optional
 
@@ -56,6 +59,27 @@ def resolve_as_object(explicit: Optional[bool]) -> bool:
     return not sys.stdout.isatty()
 
 
+def emit_records(records: List[Dict[str, Any]], as_object: Optional[bool] = None) -> None:
+    """`emit_objects` with the same `Optional[bool]` override the pipe-aware
+    *source* commands take: `None` auto-detects (table on a terminal, JSON
+    Lines when piped), `True`/`False` force one regardless. For commands
+    whose human-facing output simply *is* the record table -- `hash`,
+    `count`, `disk`, `env` -- rather than a bespoke renderer like `tree`'s.
+    `--render` (`as_object=False`) also forces a real-terminal console so
+    the table keeps its colour through a pipe (`toolbox disk --render | less -R`).
+    """
+    if as_object is False:
+        from rich.console import Console
+
+        emit_objects(
+            records,
+            force_table=True,
+            console=Console(force_terminal=True, color_system="truecolor"),
+        )
+        return
+    emit_objects(records, force_table=None if as_object is None else not as_object)
+
+
 def emit_objects(
     records: List[Dict[str, Any]],
     force_table: Optional[bool] = None,
@@ -73,6 +97,34 @@ def emit_objects(
             print(json.dumps(record))
     else:
         _print_table(records, console=console)
+
+
+# Byte-count columns are shown as "12.4 MB" in the *table* view (like `ls
+# -lh` / `du -h`). JSON Lines keeps the raw integer, so `Where`/`Sort-By`/
+# `Measure` still work -- the humanising is display-only.
+_HUMAN_COLS = {"size", "used", "available", "free", "bytes"}
+_NUMERIC_COLS = _HUMAN_COLS | {"count", "files", "lines", "words", "chars", "use_pct"}
+
+
+def _human_size(n: float) -> str:
+    """1024-based, `du -h`-style short units (KB/MB/GB, no 'i')."""
+    v = float(n)
+    for unit in ("B", "KB", "MB", "GB", "TB", "PB"):
+        if abs(v) < 1024 or unit == "PB":
+            return f"{int(v)} B" if unit == "B" else f"{v:.1f} {unit}"
+        v /= 1024
+    return f"{v:.1f} PB"
+
+
+def _cell(col: str, value: Any) -> str:
+    if value is None:
+        return ""
+    is_number = isinstance(value, (int, float)) and not isinstance(value, bool)
+    if is_number and col in _HUMAN_COLS:
+        return _human_size(value)
+    if is_number and col == "use_pct":
+        return f"{value}%"
+    return str(value)
 
 
 def _print_table(records: List[Dict[str, Any]], console=None) -> None:
@@ -99,7 +151,8 @@ def _print_table(records: List[Dict[str, Any]], console=None) -> None:
         table = Table(box=ROUNDED, header_style="bold", padding=(0, 1))
         for col in columns:
             table.add_column(
-                col.replace("_", " ").title(), justify="right" if col == "size" else "left"
+                col.replace("_", " ").title(),
+                justify="right" if col in _NUMERIC_COLS else "left",
             )
 
         for record in records:
@@ -108,22 +161,24 @@ def _print_table(records: List[Dict[str, Any]], console=None) -> None:
                 if col == "name":
                     row.append(_colored_name(record, rich=True))
                 else:
-                    value = record.get(col)
-                    row.append("" if value is None else str(value))
+                    row.append(_cell(col, record.get(col)))
             table.add_row(*row)
 
-        Console().print(table)
+        (console or Console()).print(table)
     except ImportError:
         widths = {
-            col: max(len(col), *(len(str(r.get(col, ""))) for r in records)) for col in columns
+            col: max(len(col), *(len(_cell(col, r.get(col))) for r in records)) for col in columns
         }
         print("  ".join(col.title().ljust(widths[col]) for col in columns))
         print("  ".join("-" * widths[col] for col in columns))
         for record in records:
             cells = []
             for col in columns:
-                text = _colored_name(record, rich=False) if col == "name" else record.get(col)
-                text = "" if text is None else str(text)
+                if col == "name":
+                    text = _colored_name(record, rich=False)
+                    text = "" if text is None else str(text)
+                else:
+                    text = _cell(col, record.get(col))
                 cells.append(text.ljust(widths[col]))
             print("  ".join(cells))
 
@@ -186,6 +241,59 @@ def select_fields(fields: List[str]) -> None:
     emit_objects([{field: r.get(field) for field in fields} for r in records])
 
 
+def distinct(fields: List[str]) -> None:
+    """Drop duplicate records, keeping the first of each. `fields` is the
+    key (comma-separated, like `Select`); `["*"]` keys on the whole record.
+    Input order is preserved. LINQ's `Distinct` / SQL `DISTINCT` / `uniq`
+    without the sorted-input requirement."""
+    records = read_objects_from_stdin()
+    if records is None:
+        return
+    seen = set()
+    out = []
+    for r in records:
+        if fields == ["*"]:
+            key = json.dumps(r, sort_keys=True)
+        else:
+            key = tuple(json.dumps(r.get(f), sort_keys=True) for f in fields)
+        if key not in seen:
+            seen.add(key)
+            out.append(r)
+    emit_objects(out)
+
+
+def format_list() -> None:
+    """Render piped records as PowerShell's `Format-List` -- one
+    `Field : value` per line, a blank line between records. The tall view
+    for records too wide for the auto table (a 64-char `hash`, `sysinfo
+    --as-object`). A sink, like `ConvertTo` -- its output is text, not
+    records."""
+    records = read_objects_from_stdin()
+    if records is None or not records:
+        return
+
+    def rows(rec):
+        width = max((len(k) for k in rec), default=0)
+        return [(k.replace("_", " ").title().ljust(width), _cell(k, rec.get(k))) for k in rec]
+
+    try:
+        from rich.console import Console
+        from rich.text import Text
+
+        console = Console()
+        for i, rec in enumerate(records):
+            if i:
+                console.print()
+            for label, value in rows(rec):
+                console.print(Text.assemble((label, "bold cyan"), (" : ", "dim"), (value, "")))
+    except ImportError:
+        for i, rec in enumerate(records):
+            if i:
+                print()
+            for label, value in rows(rec):
+                print(f"{label} : {value}")
+
+
 def select_last(count: int) -> None:
     records = read_objects_from_stdin()
     if records is None:
@@ -200,46 +308,157 @@ def select_first(count: int) -> None:
     emit_objects(records[:count])
 
 
+def _stats(values: List[Any]) -> Dict[str, Any]:
+    """`count`/`sum`/`average`/`min`/`max` over the numeric members of
+    `values`. Non-numeric and `None` are dropped rather than raising (a
+    directory's `size` is `None`); booleans are excluded too -- `bool` is
+    an `int` subclass in Python, but a mix of `True`/`False` isn't a
+    "number" a caller measuring `size` expects averaged in. No numeric
+    members -> a zero-count summary with `None` stats.
+    """
+    nums = [v for v in values if isinstance(v, (int, float)) and not isinstance(v, bool)]
+    if not nums:
+        return {"count": 0, "sum": None, "average": None, "min": None, "max": None}
+    total = sum(nums)
+    return {
+        "count": len(nums),
+        "sum": total,
+        "average": total / len(nums),
+        "min": min(nums),
+        "max": max(nums),
+    }
+
+
 def measure(field: str) -> None:
     """Aggregate a numeric `field` across piped records into one summary
-    record -- `count`/`sum`/`average`/`min`/`max`, PowerShell's
-    `Measure-Object` -- the pipeline's one aggregating verb, everything
-    else here filters/reorders/reshapes without collapsing records
-    together. Non-numeric and missing values (e.g. `size` on a directory
-    record, which is `None`) are dropped before aggregating rather than
-    raising -- explicit booleans are excluded too (`bool` is a subclass of
-    `int` in Python, but a mix of `True`/`False` isn't a "number" a caller
-    asking to measure `size` would expect to see averaged in).
+    record (`_stats`), PowerShell's `Measure-Object` -- the pipeline's one
+    aggregating verb over the *whole* stream. `Group-By --measure` runs the
+    same aggregation per group.
+    """
+    records = read_objects_from_stdin()
+    if records is None:
+        return
+    emit_objects([{"field": field, **_stats([r.get(field) for r in records])}])
+
+
+def _group_key(value: Any) -> tuple:
+    """Order groups by key, `None` last -- keys can be mixed types across a
+    malformed stream, so compare on `str()` rather than the raw value
+    (which would raise `str() < int()`)."""
+    return (value is None, "" if value is None else str(value))
+
+
+def group_by(
+    field: str, measure_field: Optional[str] = None, with_items: bool = False
+) -> None:
+    """Group piped records by `field`'s value, PowerShell's `Group-Object`
+    (GNU's `sort | uniq -c`). One record per group, ordered by key:
+    `{"key", "count"}`, plus `_stats` of `measure_field` per group when
+    given, plus the grouped records under `"items"` with `--items`.
+    Records missing `field` group under key `null`.
     """
     records = read_objects_from_stdin()
     if records is None:
         return
 
-    values = [
-        r.get(field)
-        for r in records
-        if isinstance(r.get(field), (int, float)) and not isinstance(r.get(field), bool)
-    ]
+    groups: Dict[Any, List[Dict[str, Any]]] = {}
+    for r in records:
+        groups.setdefault(r.get(field), []).append(r)
 
-    if not values:
-        emit_objects(
-            [{"field": field, "count": 0, "sum": None, "average": None, "min": None, "max": None}]
-        )
+    out = []
+    for key in sorted(groups, key=_group_key):
+        members = groups[key]
+        rec: Dict[str, Any] = {"key": key, "count": len(members)}
+        if measure_field is not None:
+            rec.update(_stats([m.get(measure_field) for m in members]))
+        if with_items:
+            rec["items"] = members
+        out.append(rec)
+
+    emit_objects(out)
+
+
+_DELIMS = {"csv": ",", "tsv": "\t"}
+
+
+def _coerce_scalar(text: str) -> Any:
+    """CSV/TSV cells arrive as strings; nudge the obvious ones back to
+    typed values so `ConvertFrom csv | Sort-By size` and a round-trip
+    through `ConvertTo csv` behave. Conservative on purpose -- only exact
+    integer / decimal / bool / empty forms, so `"007"` or `"1e5"` stay
+    strings."""
+    if text == "":
+        return None
+    if re.fullmatch(r"-?\d+", text):
+        return int(text)
+    if re.fullmatch(r"-?\d+\.\d+", text):
+        return float(text)
+    low = text.lower()
+    if low in ("true", "false"):
+        return low == "true"
+    return text
+
+
+def convert_to(fmt: str) -> None:
+    """Sink verb: piped JSON-Lines records -> `csv` / `tsv` / `json` (one
+    array, pretty) / `table` (the Rich view, forced). PowerShell's
+    `ConvertTo-Csv` / `ConvertTo-Json` family; the bridge *out* of the
+    object pipeline."""
+    records = read_objects_from_stdin()
+    if records is None:
         return
 
-    total = sum(values)
-    emit_objects(
-        [
-            {
-                "field": field,
-                "count": len(values),
-                "sum": total,
-                "average": total / len(values),
-                "min": min(values),
-                "max": max(values),
-            }
-        ]
-    )
+    if fmt == "table":
+        emit_objects(records, force_table=True)
+        return
+    if fmt == "json":
+        print(json.dumps(records, indent=2))
+        return
+
+    columns: List[str] = []
+    for r in records:
+        for k in r:
+            if k not in columns:
+                columns.append(k)
+    buf = io.StringIO()
+    writer = csv.writer(buf, delimiter=_DELIMS[fmt], lineterminator="\n")
+    writer.writerow(columns)
+    for r in records:
+        writer.writerow(["" if r.get(c) is None else r.get(c) for c in columns])
+    sys.stdout.write(buf.getvalue())
+
+
+def convert_from(fmt: str) -> None:
+    """Source verb: `csv` / `tsv` / `json` on stdin -> JSON-Lines into the
+    pipeline. PowerShell's `Import-Csv` / `ConvertFrom-Json`; the bridge
+    *into* the object pipeline. JSON accepts either one array or JSON
+    Lines. CSV/TSV cells are coerced via `_coerce_scalar`."""
+    raw = sys.stdin.read()
+
+    if fmt == "json":
+        raw = raw.strip()
+        if not raw:
+            emit_objects([])
+            return
+        try:
+            data = json.loads(raw)
+            records = data if isinstance(data, list) else [data]
+        except json.JSONDecodeError:
+            records = []
+            for lineno, line in enumerate(raw.splitlines(), start=1):
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    records.append(json.loads(line))
+                except json.JSONDecodeError:
+                    print(f"Invalid JSON on line {lineno}: expected an array or JSON Lines")
+                    return
+        emit_objects(records)
+        return
+
+    reader = csv.DictReader(io.StringIO(raw), delimiter=_DELIMS[fmt])
+    emit_objects([{k: _coerce_scalar(v) for k, v in row.items() if k is not None} for row in reader])
 
 
 def _coerce_pair(actual: Any, target_text: str):

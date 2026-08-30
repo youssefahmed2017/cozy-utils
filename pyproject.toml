@@ -1,20 +1,45 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "cozy-utils"
 version = "0.1.0"
-description = "A GNU-coreutils-style bundle of CLI tools written in Python"
+description = "A GNU-coreutils-style CLI toolbox with a PowerShell-flavored object pipeline"
+readme = "README.md"
 requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE", "cozy_utils/logos/LICENSE.fastfetch"]
+authors = [{ name = "Youssef Ahmed" }]
+keywords = ["cli", "coreutils", "shell", "powershell", "pipeline", "ls", "grep", "tree", "rich"]
 dependencies = [
     "rich",
 ]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Intended Audience :: System Administrators",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: System :: Shells",
+    "Topic :: System :: Systems Administration",
+    "Topic :: Utilities",
+]
+
+[project.urls]
+Homepage = "https://github.com/youssefahmed2017/cozy-utils"
+Repository = "https://github.com/youssefahmed2017/cozy-utils"
+Issues = "https://github.com/youssefahmed2017/cozy-utils/issues"
+Changelog = "https://github.com/youssefahmed2017/cozy-utils/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
-dev = [
-    "pytest",
-]
+dev = ["pytest", "build", "twine"]
+completion = ["shtab"]
 
 [project.scripts]
 toolbox = "cozy_utils.main:main"
@@ -22,3 +47,11 @@ toolbox = "cozy_utils.main:main"
 [tool.setuptools]
 packages = ["cozy_utils"]
 
+[tool.setuptools.package-data]
+# fastfetch's ascii logos, vendored verbatim for `toolbox sysinfo`
+# (MIT -- cozy_utils/logos/LICENSE.fastfetch).
+cozy_utils = ["logos/**/*.txt", "logos/LICENSE.fastfetch", "logos/README.md"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

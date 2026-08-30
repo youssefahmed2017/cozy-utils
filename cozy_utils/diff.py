@@ -20,6 +20,17 @@ from .pipeline import emit_objects, resolve_as_object
 
 _THEME = "monokai"
 
+
+def _console(console: Optional[Console], as_object: Optional[bool]) -> Console:
+    """The caller's console if given; otherwise a fresh one -- forced into
+    real-terminal mode when `--render` (`as_object is False`) asked for the
+    rendered view explicitly, so syntax colour survives a pipe."""
+    if console is not None:
+        return console
+    if as_object is False:
+        return Console(force_terminal=True, color_system="truecolor")
+    return Console()
+
 _DELETE_STYLE = "on rgb(65,20,20)"
 _INSERT_STYLE = "on rgb(20,60,25)"
 _REPLACE_STYLE = "on rgb(60,55,20)"
@@ -80,7 +91,7 @@ def read(
     syntax = Syntax(
         code, lang, line_numbers=line_numbers, theme=_THEME, line_range=line_range
     )
-    (console or Console()).print(syntax)
+    _console(console, as_object).print(syntax)
 
 
 def _read_lines(path: str) -> List[str]:
@@ -181,7 +192,7 @@ def diff_files(
         emit_objects(_diff_records(lines_a, lines_b))
         return
 
-    console = console or Console()
+    console = _console(console, as_object)
 
     console.print(_diff_header(path_a, path_b))
 

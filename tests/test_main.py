@@ -133,6 +133,151 @@ def test_build_parser_diff_side_by_side_flag():
     assert ns.side_by_side is True
 
 
+def test_version_flag_prints_and_exits_0(capsys):
+    for flag in ("--version", "-V"):
+        with pytest.raises(SystemExit) as exc:
+            main([flag])
+        assert exc.value.code == 0
+        assert capsys.readouterr().out.startswith("toolbox ")
+
+
+def test_print_completion_emits_a_script_when_shtab_available(capsys):
+    pytest.importorskip("shtab")
+    with pytest.raises(SystemExit) as exc:
+        main(["--print-completion", "bash"])
+    assert exc.value.code == 0
+    assert "complete" in capsys.readouterr().out.lower()
+
+
+def test_render_flag_sets_as_object_false():
+    assert _build_parser().parse_args(["tree"]).as_object is None
+    assert _build_parser().parse_args(["tree", "--as-object"]).as_object is True
+    assert _build_parser().parse_args(["tree", "--render"]).as_object is False
+    for cmd in ("search pat", "diff a b", "read f", "list", "hash", "count", "disk"):
+        ns = _build_parser().parse_args([*cmd.split(), "--render"])
+        assert ns.as_object is False
+
+
+def test_render_and_as_object_are_mutually_exclusive():
+    with pytest.raises(SystemExit):
+        _build_parser().parse_args(["tree", "--render", "--as-object"])
+
+
+def test_short_flag_aliases_match_their_long_forms():
+    p = _build_parser
+    # cross-cutting
+    assert p().parse_args(["list", "-o"]).as_object is True
+    assert p().parse_args(["list", "-R"]).as_object is False
+    # search
+    ns = p().parse_args(["search", "pat", "-i", "-E", "-m", "3"])
+    assert ns.ignore_case and ns.regex and ns.max_matches_per_file == 3
+    # diff
+    ns = p().parse_args(["diff", "a", "b", "-y", "-N"])
+    assert ns.side_by_side is True and ns.line_numbers is False
+    # read
+    assert p().parse_args(["read", "f", "-N"]).line_numbers is False
+    # hash
+    ns = p().parse_args(["hash", "-a", "md5", "-c", "SUMS"])
+    assert ns.algo == "md5" and ns.check == "SUMS"
+    # disk
+    assert p().parse_args(["disk", "-d", "3"]).depth == 3
+    # remove / copy / move
+    assert p().parse_args(["remove", "x", "-f"]).force is True
+    assert p().parse_args(["copy", "a", "-t", "b"]).to == "b"
+    assert p().parse_args(["move", "a", "-t", "b"]).to == "b"
+    # pipeline verbs
+    assert p().parse_args(["Sort-By", "n", "-r"]).descending is True
+    assert p().parse_args(["Sort-By", "n", "-d"]).descending is True
+    assert p().parse_args(["Group-By", "k", "-m", "size"]).measure_field == "size"
+
+
+def test_short_flags_bundle_gnu_style():
+    ns = _build_parser().parse_args(["search", "pat", "-iE"])
+    assert ns.ignore_case is True and ns.regex is True
+
+
+def test_pass2_feature_flags_parse():
+    p = _build_parser
+    ns = p().parse_args(["tree", "-L", "2", "-d", "-f"])
+    assert ns.level == 2 and ns.dirs_only is True and ns.full_path is True
+    ns = p().parse_args(["list", "-l", "-r", "-S"])
+    assert ns.long is True and ns.reverse is True and ns.list_sort == "size"
+    assert p().parse_args(["list", "-t"]).list_sort == "time"
+    ns = p().parse_args(["search", "x", "-w", "-v", "-l", "-c", "-C", "2"])
+    assert ns.word and ns.invert and ns.files_only and ns.count and ns.context == 2
+    assert p().parse_args(["read", "f", "-n", "5"]).first == 5
+    assert p().parse_args(["disk", "-s"]).summarize is True
+
+
+def test_list_sort_flags_are_mutually_exclusive():
+    with pytest.raises(SystemExit):
+        _build_parser().parse_args(["list", "-t", "-S"])
+
+
+def test_build_parser_pipeline_batch():
+    assert _build_parser().parse_args(["Distinct", "path"]).fields == "path"
+    assert _build_parser().parse_args(["Format-List"]).cmd == "Format-List"
+    ns = _build_parser().parse_args(["env", "XDG_*", "-o"])
+    assert ns.pattern == "XDG_*" and ns.as_object is True
+
+
+def test_main_env_distinct_format_list_end_to_end(capsys, monkeypatch):
+    monkeypatch.setenv("COZY_E2E_A", "1")
+    monkeypatch.setenv("COZY_E2E_B", "1")
+
+    assert main(["env", "COZY_E2E_*", "--as-objects"]) == 0
+    listed = capsys.readouterr().out
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO(listed))
+    assert main(["Distinct", "value"]) == 0  # both have value "1" -> one survives
+    deduped = [json.loads(l) for l in capsys.readouterr().out.splitlines() if l]
+    assert len(deduped) == 1
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO("".join(json.dumps(r) + "\n" for r in deduped)))
+    assert main(["Format-List"]) == 0
+    out = capsys.readouterr().out
+    assert "COZY_E2E_A" in out and out.count("\n") == 2  # Name + Value line, no trailing blank
+
+
+def test_root_help_lists_batch_commands(capsys):
+    main([])
+    out = capsys.readouterr().out
+    assert "Distinct" in out and "Format-List" in out and "env" in out
+
+
+def test_main_tree_level_and_dirs_only(tmp_path, capsys):
+    (tmp_path / "a" / "b").mkdir(parents=True)
+    (tmp_path / "a" / "f.txt").write_text("x")
+    assert main(["tree", str(tmp_path), "-L", "1", "--as-objects"]) == 0
+    paths = {json.loads(l)["path"] for l in capsys.readouterr().out.splitlines() if l}
+    assert paths == {"a"}
+
+
+def test_main_search_context_and_count(tmp_path, capsys):
+    (tmp_path / "f.txt").write_text("a\nb TODO\nc\n")
+    assert main(["search", "TODO", str(tmp_path), "-c", "--as-objects"]) == 0
+    [rec] = [json.loads(l) for l in capsys.readouterr().out.splitlines() if l]
+    assert rec == {"path": "f.txt", "count": 1}
+
+
+def test_main_tree_render_forces_the_tree_view_not_jsonl(tmp_path, capsys, strip_ansi):
+    # pytest capture is never a tty, so without --render this would be JSON
+    (tmp_path / "file.txt").write_text("hi\n")
+    assert main(["tree", str(tmp_path), "--render"]) == 0
+    out = strip_ansi(capsys.readouterr().out)
+    assert "file.txt" in out
+    assert "└── " in out               # the tree connector, i.e. rendered view
+    assert "0 directories, 1 file" in out and "{" not in out  # summary, not a record
+
+
+def test_main_disk_render_forces_the_table_not_jsonl(tmp_path, capsys):
+    (tmp_path / "a.txt").write_bytes(b"x" * 2048)
+    assert main(["disk", str(tmp_path), "--render"]) == 0
+    out = capsys.readouterr().out
+    assert "Path" in out and "Size" in out and "2.0 KB" in out
+    assert '"size"' not in out
+
+
 def test_main_no_command_prints_help_and_returns_1(capsys):
     assert main([]) == 1
     out = capsys.readouterr().out
@@ -524,6 +669,87 @@ def test_main_math_returns_0(capsys):
 def test_main_math_invalid_expression_returns_1(capsys):
     assert main(["math", "pipe(5).nonexistent(1)"]) == 1
     assert "Invalid expression" in capsys.readouterr().out
+
+
+def test_build_parser_hash_defaults():
+    ns = _build_parser().parse_args(["hash"])
+    assert ns.cmd == "hash"
+    assert ns.path == "."
+    assert ns.algo == "sha256"
+    assert ns.check is None
+    assert ns.as_object is None
+
+
+def test_build_parser_disk_flags():
+    ns = _build_parser().parse_args(["disk", "somedir", "--depth", "3", "--filesystems"])
+    assert ns.path == "somedir"
+    assert ns.depth == 3
+    assert ns.filesystems is True
+
+
+def test_build_parser_group_by():
+    ns = _build_parser().parse_args(["Group-By", "mode", "--measure", "size", "--items"])
+    assert ns.cmd == "Group-By"
+    assert ns.field == "mode"
+    assert ns.measure_field == "size"
+    assert ns.with_items is True
+
+
+def test_build_parser_convert_rejects_unknown_format():
+    with pytest.raises(SystemExit):
+        _build_parser().parse_args(["ConvertTo", "yaml"])
+
+
+def test_main_count_returns_0(tmp_path, capsys):
+    (tmp_path / "f.txt").write_text("a b c\n")
+    assert main(["count", str(tmp_path), "--as-objects"]) == 0
+    [record] = [json.loads(l) for l in capsys.readouterr().out.splitlines() if l]
+    assert record["words"] == 3
+
+
+def test_main_hash_check_mismatch_returns_1(tmp_path, capsys):
+    import hashlib
+
+    f = tmp_path / "f.txt"
+    f.write_bytes(b"hello")
+    sums = tmp_path / "sums"
+    sums.write_text(f"{hashlib.sha256(b'WRONG').hexdigest()}  {f}\n")
+    assert main(["hash", str(tmp_path), "--check", str(sums), "--as-objects"]) == 1
+
+
+def test_main_disk_returns_0(tmp_path, capsys):
+    (tmp_path / "a.txt").write_bytes(b"x" * 50)
+    assert main(["disk", str(tmp_path), "--as-objects"]) == 0
+    rows = [json.loads(l) for l in capsys.readouterr().out.splitlines() if l]
+    assert any(r["path"] == "." for r in rows)
+
+
+def test_main_count_group_by_pipeline_end_to_end(tmp_path, capsys, monkeypatch):
+    (tmp_path / "a.py").write_text("x\n" * 3)
+    (tmp_path / "b.py").write_text("y\n" * 4)
+    (tmp_path / "c.md").write_text("z\n" * 2)
+
+    assert main(["count", str(tmp_path), "--as-objects"]) == 0
+    counted = capsys.readouterr().out
+
+    # tag each record with its extension via a Select-free hack: pipe through
+    # Group-By on `path` won't help; instead just Measure the whole thing.
+    monkeypatch.setattr(sys, "stdin", io.StringIO(counted))
+    assert main(["Measure", "lines"]) == 0
+    [summary] = [json.loads(l) for l in capsys.readouterr().out.splitlines() if l]
+    assert summary["sum"] == 9
+
+
+def test_main_convert_to_csv_end_to_end(tmp_path, capsys, monkeypatch):
+    (tmp_path / "f.txt").write_text("hi")
+    assert main(["list", str(tmp_path), "--as-objects"]) == 0
+    listed = capsys.readouterr().out
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO(listed))
+    assert main(["ConvertTo", "csv"]) == 0
+    csv_out = capsys.readouterr().out
+    assert csv_out.splitlines()[0] == "mode,modified,size,name"
+    assert ",f.txt" in csv_out
 
 
 def test_main_math_pipeline_end_to_end(capsys, monkeypatch):

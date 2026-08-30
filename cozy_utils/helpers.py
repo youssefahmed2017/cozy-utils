@@ -46,6 +46,23 @@ _BG = {
 }
 _ST = {"bold": "1", "dim": "2", "italic": "3", "underline": "4", "blink": "5"}
 
+# `None` -> decide by `sys.stdout.isatty()` (the default). `True`/`False`
+# -> force colour on/off regardless. `main()` sets this once per run from
+# the `--render` flag, so `toolbox tree --render | less -R` still colours
+# even though stdout isn't a terminal.
+_color_override: "bool | None" = None
+
+
+def set_color_override(value: "bool | None") -> None:
+    global _color_override
+    _color_override = value
+
+
+def _color_enabled() -> bool:
+    if _color_override is not None:
+        return _color_override
+    return sys.stdout.isatty()
+
 
 def customize(
     fg: str | None = None,
@@ -57,9 +74,10 @@ def customize(
     """Wrap `text` in ANSI codes for the requested fg/bg/styles.
 
     Unknown color/style names are ignored (no KeyError).
-    By default, colors are only emitted when stdout is a TTY unless `force=True`.
+    Colors are emitted when `force=True`, or when `_color_enabled()` (the
+    `--render` override, else stdout being a TTY).
     """
-    if not force and not sys.stdout.isatty():
+    if not force and not _color_enabled():
         return text
 
     codes: List[str] = []
@@ -284,21 +302,29 @@ def _walk_entries(
     exclude: Iterable[str],
     gitignore: Tuple[List[str], List[str]],
     _root: str | None = None,
+    max_depth: int | None = None,
+    dirs_only: bool = False,
+    _depth: int = 1,
 ) -> Iterator[Tuple[str, str, bool, str]]:
     """Recursively yield `(rel_path, name, is_dir, full_path)` for every
     filtered entry under `path`, depth-first, a directory yielded just
     before its own children -- the record-collecting sibling of `_walk`
     (which prints instead of yielding), used by `tree --as-objects`.
     `rel_path` uses `/` regardless of platform, so the JSON Lines output is
-    stable across OSes.
+    stable across OSes. `max_depth` caps recursion (1 = immediate children
+    only); `dirs_only` drops file entries (`tree -d`).
     """
     root = _root if _root is not None else path
     for name, is_dir in _listdir_filtered(path, exclude, gitignore):
+        if dirs_only and not is_dir:
+            continue
         full = os.path.join(path, name)
         rel = os.path.relpath(full, root).replace(os.sep, "/")
         yield rel, name, is_dir, full
-        if is_dir:
-            yield from _walk_entries(full, exclude, gitignore, root)
+        if is_dir and (max_depth is None or _depth < max_depth):
+            yield from _walk_entries(
+                full, exclude, gitignore, root, max_depth, dirs_only, _depth + 1
+            )
 
 
 def _walk(
@@ -308,21 +334,37 @@ def _walk(
     exclude: Iterable[str],
     gitignore: Tuple[List[str], List[str]],
     counts: dict,
+    max_depth: int | None = None,
+    dirs_only: bool = False,
+    full_path: bool = False,
+    _depth: int = 1,
+    _rel: str = "",
 ) -> None:
+    """`tree`'s printer. `max_depth` caps recursion (`-L N`), `dirs_only`
+    hides files (`-d`), `full_path` labels each entry with its path from
+    the walked root (`-f`)."""
     filtered = _listdir_filtered(path, exclude, gitignore)
+    if dirs_only:
+        filtered = [(n, d) for n, d in filtered if d]
 
     for i, (entry, is_dir) in enumerate(filtered):
-        full_path = os.path.join(path, entry)
+        child_full = os.path.join(path, entry)
+        child_rel = f"{_rel}/{entry}" if _rel else entry
         is_last = i == len(filtered) - 1
 
         connector = ("└── " if is_last else "├── ") if connectors else ""
-        label = _colorize_dir(entry) if is_dir else _colorize_file(entry)
+        shown = child_rel if full_path else entry
+        label = _colorize_dir(shown) if is_dir else _colorize_file(shown)
         print(f"{prefix}{connector}{label}")
 
         if is_dir:
             counts["dirs"] += 1
-            extension = ("    " if is_last else "│   ") if connectors else ""
-            _walk(full_path, connectors, prefix + extension, exclude, gitignore, counts)
+            if max_depth is None or _depth < max_depth:
+                extension = ("    " if is_last else "│   ") if connectors else ""
+                _walk(
+                    child_full, connectors, prefix + extension, exclude, gitignore,
+                    counts, max_depth, dirs_only, full_path, _depth + 1, child_rel,
+                )
         else:
             counts["files"] += 1
 

@@ -2,12 +2,20 @@ import argparse
 from typing import Dict, List
 import sys
 
+from . import helpers
 from .diff import diff_files, read as read_file
 from .fsops import copy_path, make_dir, make_file, move_path, remove_paths
+from .inspection import count_paths, disk_usage, env_vars, hash_paths
 from .mathpipes import run_expression
+from .sysinfo import system_info
 from .pipeline import (
     _COMPARISONS,
+    convert_from,
+    convert_to,
+    distinct,
     emit_objects,
+    format_list,
+    group_by,
     measure,
     select_fields,
     select_first,
@@ -22,12 +30,33 @@ from .utils import list_dir, list_tree, search_tree
 # (heading, [subcommand names]) rather than anything derived structurally.
 _COMMAND_GROUPS = [
     ("File tools", ["tree", "search", "diff", "read", "list"]),
+    ("Inspection", ["hash", "count", "disk", "env"]),
     ("File management", ["remove", "copy", "move", "make"]),
-    ("Object pipeline", ["Where", "Sort-By", "Select", "Select-First", "Select-Last", "Measure"]),
+    ("Object pipeline", [
+        "Where", "Sort-By", "Group-By", "Distinct", "Select", "Select-First",
+        "Select-Last", "Measure", "ConvertTo", "ConvertFrom", "Format-List",
+    ]),
     ("Math", ["math"]),
+    ("System", ["sysinfo"]),
+    # `sysinfo.py` is the only module here that isn't file-walking or
+    # pipeline logic -- it collects host facts (best-effort, `None` on any
+    # source that isn't present) and renders them beside an ASCII logo, or
+    # emits one record when piped like every other pipe-aware command.
 ]
 
 sys.stdout.reconfigure(encoding="utf-8")
+
+
+def _version() -> str:
+    try:
+        from importlib.metadata import PackageNotFoundError, version
+
+        try:
+            return version("cozy-utils")
+        except PackageNotFoundError:
+            return "0.1.0"
+    except ImportError:  # pragma: no cover - importlib.metadata is stdlib on 3.8+
+        return "0.1.0"
 
 
 class _ToolboxArgumentParser(argparse.ArgumentParser):
@@ -157,13 +186,65 @@ def _print_command_help(parser: argparse.ArgumentParser) -> None:
     _section("Options", optionals)
 
 
+def _add_object_flags(p: argparse.ArgumentParser) -> None:
+    """The pair every pipe-aware *source* command carries, mutually
+    exclusive, both writing `as_object`:
+      --as-object / --as-objects  -> True  (force JSON Lines, even on a tty)
+      --render                    -> False (force the human view, even piped)
+    Not passing either leaves it `None` (auto-detect from `stdout.isatty()`).
+    """
+    g = p.add_mutually_exclusive_group()
+    g.add_argument(
+        "--as-object",
+        "--as-objects",
+        "-o",
+        dest="as_object",
+        action="store_const",
+        const=True,
+        default=None,
+        help="Force JSON Lines records, even on a terminal",
+    )
+    g.add_argument(
+        "--render",
+        "-R",
+        dest="as_object",
+        action="store_const",
+        const=False,
+        help="Force the human-readable view, even when piped or redirected "
+        "(e.g. `toolbox tree --render | less -R`)",
+    )
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = _ToolboxArgumentParser(prog="toolbox", description="Cozy-Utils")
     parser._is_root = True
+    parser.add_argument(
+        "--version", "-V", action="version", version=f"toolbox {_version()}"
+    )
+    try:
+        # `toolbox --print-completion bash|zsh|tcsh` -> a completion script.
+        # Optional: `pip install cozy-utils[completion]`.
+        import shtab
+
+        shtab.add_argument_to(parser, ["--print-completion"], parent=parser)
+    except ImportError:
+        pass
     sub = parser.add_subparsers(dest="cmd")
 
     p_tree = sub.add_parser("tree", help="Print directory tree")
     p_tree.add_argument("path", nargs="?", default=".")
+    p_tree.add_argument(
+        "--level", "-L", type=int, metavar="N", dest="level",
+        help="Descend at most N directory levels (like `tree -L`)",
+    )
+    p_tree.add_argument(
+        "--dirs-only", "-d", action="store_true", dest="dirs_only",
+        help="List directories only (like `tree -d`)",
+    )
+    p_tree.add_argument(
+        "--full-path", "-f", action="store_true", dest="full_path",
+        help="Prefix each entry with its path from the root (like `tree -f`)",
+    )
     p_tree.add_argument(
         "--no-connectors",
         dest="connectors",
@@ -176,86 +257,145 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_false",
         help="Ignore .gitignore",
     )
-    p_tree.add_argument(
-        "--as-object",
-        "--as-objects",
-        dest="as_object",
-        action="store_true",
-        default=None,
-        help="Force record output (auto-detected already: a table on a terminal, JSON Lines when piped)",
-    )
+    _add_object_flags(p_tree)
 
     p_search = sub.add_parser("search", help="Search files for pattern")
     p_search.add_argument("pattern")
     p_search.add_argument("path", nargs="?", default=".")
     p_search.add_argument("--no-gitignore", dest="use_gitignore", action="store_false")
-    p_search.add_argument("--ignore-case", action="store_true")
-    p_search.add_argument("--regex", action="store_true")
-    p_search.add_argument("--max-per-file", type=int, dest="max_matches_per_file")
     p_search.add_argument(
-        "--as-object",
-        "--as-objects",
-        dest="as_object",
-        action="store_true",
-        default=None,
-        help="Force record output (auto-detected already: a table on a terminal, JSON Lines when piped)",
+        "--ignore-case", "-i", action="store_true", help="Case-insensitive match"
     )
+    p_search.add_argument(
+        "--regex", "-E", action="store_true", help="Treat the pattern as a regular expression"
+    )
+    p_search.add_argument(
+        "--max-per-file",
+        "-m",
+        type=int,
+        dest="max_matches_per_file",
+        metavar="N",
+        help="Stop after N matches in any one file",
+    )
+    p_search.add_argument(
+        "--word", "-w", action="store_true", help="Match whole words only (like `grep -w`)"
+    )
+    p_search.add_argument(
+        "--invert", "-v", action="store_true",
+        help="Show non-matching lines instead (like `grep -v`)",
+    )
+    p_search.add_argument(
+        "--files-with-matches", "-l", dest="files_only", action="store_true",
+        help="Print just the matching filenames (like `grep -l`)",
+    )
+    p_search.add_argument(
+        "--count", "-c", action="store_true",
+        help="Print a match count per file (like `grep -c`)",
+    )
+    p_search.add_argument(
+        "--context", "-C", type=int, default=0, metavar="N",
+        help="Show N lines of context around each match (like `grep -C`)",
+    )
+    _add_object_flags(p_search)
 
     p_diff = sub.add_parser("diff", help="Show a syntax-highlighted diff between two files")
     p_diff.add_argument("file_a")
     p_diff.add_argument("file_b")
     p_diff.add_argument(
         "--side-by-side",
+        "-y",
         dest="side_by_side",
         action="store_true",
         help="Render the diff as two aligned columns instead of unified",
     )
     p_diff.add_argument(
         "--no-line-numbers",
+        "-N",
         dest="line_numbers",
         action="store_false",
         help="Don't show line numbers",
     )
-    p_diff.add_argument(
-        "--as-object",
-        "--as-objects",
-        dest="as_object",
-        action="store_true",
-        default=None,
-        help="Force record output (auto-detected already: a table on a terminal, JSON Lines when piped)",
-    )
+    _add_object_flags(p_diff)
 
     p_read = sub.add_parser("read", help="Print a file with syntax highlighting")
     p_read.add_argument("path")
     p_read.add_argument(
         "--no-line-numbers",
+        "-N",
         dest="line_numbers",
         action="store_false",
         help="Don't show line numbers",
     )
     p_read_range = p_read.add_mutually_exclusive_group()
-    p_read_range.add_argument("--first", type=int, metavar="N", help="Show only the first N lines")
-    p_read_range.add_argument("--last", type=int, metavar="N", help="Show only the last N lines")
-    p_read.add_argument(
-        "--as-object",
-        "--as-objects",
-        dest="as_object",
-        action="store_true",
-        default=None,
-        help="Force record output (auto-detected already: a table on a terminal, JSON Lines when piped)",
+    p_read_range.add_argument(
+        "--first", "-n", type=int, metavar="N", help="Show only the first N lines (like `head -n`)"
     )
+    p_read_range.add_argument("--last", type=int, metavar="N", help="Show only the last N lines")
+    _add_object_flags(p_read)
 
     p_list = sub.add_parser("list", help="List directory contents (like ls)")
     p_list.add_argument("path", nargs="?", default=".")
-    p_list.add_argument("--no-gitignore", dest="use_gitignore", action="store_false")
     p_list.add_argument(
-        "--as-object",
-        "--as-objects",
-        dest="as_object",
-        action="store_true",
-        default=None,
-        help="Force record output (auto-detected already: a table on a terminal, JSON Lines when piped)",
+        "--long", "-l", action="store_true",
+        help="Detailed table: mode, size, modified, name (like `ls -l`)",
     )
+    p_list.add_argument(
+        "--reverse", "-r", action="store_true", help="Reverse the order (like `ls -r`)"
+    )
+    p_list_sort = p_list.add_mutually_exclusive_group()
+    p_list_sort.add_argument(
+        "--sort-time", "-t", dest="list_sort", action="store_const", const="time",
+        help="Sort by modification time, newest first (like `ls -t`)",
+    )
+    p_list_sort.add_argument(
+        "--sort-size", "-S", dest="list_sort", action="store_const", const="size",
+        help="Sort by size, largest first (like `ls -S`)",
+    )
+    p_list.add_argument("--no-gitignore", dest="use_gitignore", action="store_false")
+    _add_object_flags(p_list)
+
+    p_hash = sub.add_parser("hash", help="Hash files (sha256/md5/...) like sha256sum / Get-FileHash")
+    p_hash.add_argument("path", nargs="?", default=".")
+    p_hash.add_argument(
+        "--algo", "-a", default="sha256", metavar="NAME",
+        help="Digest algorithm: sha256 (default), md5, sha1, sha512, blake2b",
+    )
+    p_hash.add_argument(
+        "--check", "-c", metavar="FILE",
+        help="Verify against a sha256sum-format checksum file instead of hashing",
+    )
+    p_hash.add_argument("--no-gitignore", dest="use_gitignore", action="store_false")
+    _add_object_flags(p_hash)
+
+    p_count = sub.add_parser("count", help="Count lines/words/chars/bytes per file, like wc")
+    p_count.add_argument("path", nargs="?", default=".")
+    p_count.add_argument("--no-gitignore", dest="use_gitignore", action="store_false")
+    _add_object_flags(p_count)
+
+    p_env = sub.add_parser(
+        "env", help="List environment variables as {name, value} records, like printenv"
+    )
+    p_env.add_argument(
+        "pattern", nargs="?", help="Optional glob to filter names, e.g. 'XDG_*'"
+    )
+    _add_object_flags(p_env)
+
+    p_disk = sub.add_parser("disk", help="Directory sizes (du) or filesystem usage (df)")
+    p_disk.add_argument("path", nargs="?", default=".")
+    p_disk.add_argument(
+        "--depth", "-d", type=int, default=1, metavar="N",
+        help="Report entries down to N levels deep (default 1: immediate children)",
+    )
+    p_disk.add_argument(
+        "--summarize", "-s", action="store_true",
+        help="Show only the grand total (like `du -s`)",
+    )
+    p_disk.add_argument(
+        "--filesystems", action="store_true",
+        help="Show mounted filesystem usage (df) instead of directory sizes (du)",
+    )
+    p_disk.add_argument("--no-gitignore", dest="use_gitignore", action="store_false")
+    _add_object_flags(p_disk)
 
     p_remove = sub.add_parser(
         "remove", help="Remove files/directories, asking first for a non-empty directory"
@@ -263,6 +403,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_remove.add_argument("paths", nargs="+", metavar="path")
     p_remove.add_argument(
         "--force",
+        "-f",
         action="store_true",
         help="Recursively remove non-empty directories without asking",
     )
@@ -276,11 +417,11 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_copy = sub.add_parser("copy", help="Copy a file or directory")
     p_copy.add_argument("src")
-    p_copy.add_argument("--to", required=True, metavar="DEST")
+    p_copy.add_argument("--to", "-t", required=True, metavar="DEST")
 
     p_move = sub.add_parser("move", help="Move/rename a file or directory")
     p_move.add_argument("src")
-    p_move.add_argument("--to", required=True, metavar="DEST")
+    p_move.add_argument("--to", "-t", required=True, metavar="DEST")
 
     p_make = sub.add_parser("make", help="Create a file or directory")
     make_sub = p_make.add_subparsers(dest="make_cmd")
@@ -318,8 +459,38 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_sort.add_argument("fields", help="Comma-separated field names, e.g. size,name")
     p_sort_order = p_sort.add_mutually_exclusive_group()
-    p_sort_order.add_argument("--descending", action="store_true")
+    p_sort_order.add_argument(
+        "--descending", "-d", "-r", action="store_true", help="Sort largest/last first"
+    )
     p_sort_order.add_argument("--ascending", action="store_true")
+
+    p_group = sub.add_parser(
+        "Group-By",
+        help="Group piped JSON-Lines records by a field, one record per group "
+        "with a count (reads stdin)",
+    )
+    p_group.add_argument("field")
+    p_group.add_argument(
+        "--measure",
+        "-m",
+        dest="measure_field",
+        metavar="FIELD",
+        help="Also emit sum/average/min/max of this numeric field per group",
+    )
+    p_group.add_argument(
+        "--items",
+        dest="with_items",
+        action="store_true",
+        help="Include the grouped records themselves under an 'items' key",
+    )
+
+    p_distinct = sub.add_parser(
+        "Distinct",
+        help="Drop duplicate piped JSON-Lines records, keyed on given fields (reads stdin)",
+    )
+    p_distinct.add_argument(
+        "fields", help="Comma-separated field names, or * for the whole record, e.g. path"
+    )
 
     p_select = sub.add_parser(
         "Select", help="Project piped JSON-Lines records to given fields (reads stdin)"
@@ -343,10 +514,45 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p_measure.add_argument("field")
 
+    p_convert_to = sub.add_parser(
+        "ConvertTo",
+        help="Convert piped JSON-Lines records to csv/tsv/json/table (reads stdin)",
+    )
+    p_convert_to.add_argument("format", choices=["csv", "tsv", "json", "table"])
+
+    p_convert_from = sub.add_parser(
+        "ConvertFrom",
+        help="Parse csv/tsv/json from stdin into JSON-Lines for the pipeline",
+    )
+    p_convert_from.add_argument("format", choices=["csv", "tsv", "json"])
+
+    sub.add_parser(
+        "Format-List",
+        help="Render piped JSON-Lines records as a tall field-per-line list (reads stdin)",
+    )
+
     p_math = sub.add_parser(
         "math", help="Evaluate a Pipe/Math expression, e.g. pipe(5).add(1).mul(2)"
     )
     p_math.add_argument("expression")
+
+    p_sysinfo = sub.add_parser(
+        "sysinfo", help="Show system information beside an ASCII logo (neofetch-style)"
+    )
+    p_sysinfo.add_argument(
+        "--logo",
+        metavar="NAME",
+        default=None,
+        help="ASCII logo to show: any fastfetch logo name (arch, ubuntu, "
+        "windows_11, ...), 'windows-custom', or 'none' (default: auto-detect from the OS)",
+    )
+    p_sysinfo.add_argument(
+        "--no-ascii",
+        dest="no_ascii",
+        action="store_true",
+        help="Hide the ASCII logo (same as --logo none)",
+    )
+    _add_object_flags(p_sysinfo)
 
     return parser
 
@@ -356,12 +562,20 @@ def main(argv: List[str] | None = None) -> int:
     parser = _build_parser()
     ns = parser.parse_args(argv)
 
+    # `--render` forces the human view even when piped -- make `customize`'s
+    # tty-gated colour follow suit, so `toolbox tree --render | less -R`
+    # keeps its colour. Set every call (never leaks between them).
+    helpers.set_color_override(True if getattr(ns, "as_object", None) is False else None)
+
     if ns.cmd == "tree":
         list_tree(
             ns.path,
             connectors=ns.connectors,
             use_gitignore=ns.use_gitignore,
             as_object=ns.as_object,
+            level=ns.level,
+            dirs_only=ns.dirs_only,
+            full_path=ns.full_path,
         )
         return 0
     if ns.cmd == "search":
@@ -373,6 +587,11 @@ def main(argv: List[str] | None = None) -> int:
             regex=ns.regex,
             max_matches_per_file=ns.max_matches_per_file,
             as_object=ns.as_object,
+            word=ns.word,
+            invert=ns.invert,
+            files_only=ns.files_only,
+            count=ns.count,
+            context=ns.context,
         )
         return 0
     if ns.cmd == "diff":
@@ -394,7 +613,39 @@ def main(argv: List[str] | None = None) -> int:
         )
         return 0
     if ns.cmd == "list":
-        list_dir(ns.path, use_gitignore=ns.use_gitignore, as_object=ns.as_object)
+        list_dir(
+            ns.path,
+            use_gitignore=ns.use_gitignore,
+            as_object=ns.as_object,
+            long=ns.long,
+            sort_by=ns.list_sort,
+            reverse=ns.reverse,
+        )
+        return 0
+    if ns.cmd == "hash":
+        ok = hash_paths(
+            ns.path,
+            algo=ns.algo,
+            check=ns.check,
+            use_gitignore=ns.use_gitignore,
+            as_object=ns.as_object,
+        )
+        return 0 if ok else 1
+    if ns.cmd == "count":
+        count_paths(ns.path, use_gitignore=ns.use_gitignore, as_object=ns.as_object)
+        return 0
+    if ns.cmd == "env":
+        env_vars(ns.pattern, as_object=ns.as_object)
+        return 0
+    if ns.cmd == "disk":
+        disk_usage(
+            ns.path,
+            depth=ns.depth,
+            filesystems=ns.filesystems,
+            summarize=ns.summarize,
+            use_gitignore=ns.use_gitignore,
+            as_object=ns.as_object,
+        )
         return 0
     if ns.cmd == "remove":
         without = []
@@ -457,6 +708,12 @@ def main(argv: List[str] | None = None) -> int:
             descending=ns.descending,
         )
         return 0
+    if ns.cmd == "Group-By":
+        group_by(ns.field, measure_field=ns.measure_field, with_items=ns.with_items)
+        return 0
+    if ns.cmd == "Distinct":
+        distinct([f.strip() for f in ns.fields.split(",") if f.strip()])
+        return 0
     if ns.cmd == "Select":
         select_fields([f.strip() for f in ns.fields.split(",") if f.strip()])
         return 0
@@ -468,6 +725,18 @@ def main(argv: List[str] | None = None) -> int:
         return 0
     if ns.cmd == "Measure":
         measure(ns.field)
+        return 0
+    if ns.cmd == "ConvertTo":
+        convert_to(ns.format)
+        return 0
+    if ns.cmd == "ConvertFrom":
+        convert_from(ns.format)
+        return 0
+    if ns.cmd == "Format-List":
+        format_list()
+        return 0
+    if ns.cmd == "sysinfo":
+        system_info(as_object=ns.as_object, logo=ns.logo, no_ascii=ns.no_ascii)
         return 0
     if ns.cmd == "math":
         records = run_expression(ns.expression)
